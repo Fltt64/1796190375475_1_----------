@@ -1,0 +1,381 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>校园最短路径导航系统</title>
+<style>
+  :root {
+    --blue: #0A3D91; --cyan: #00C2FF; --purple: #6C5CE7;
+    --bg: #F4F8FD; --card: #ffffff; --ink: #11243B; --line: #dbe4f0;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: "Microsoft YaHei", "PingFang SC", sans-serif; background: var(--bg); color: var(--ink); }
+  header { background: linear-gradient(90deg, var(--blue), #0B5FA5); color: #fff; padding: 16px 24px; }
+  header h1 { font-size: 20px; font-weight: 600; }
+  header .sub { font-size: 12px; opacity: .85; margin-top: 4px; }
+  .tabs { display: flex; gap: 8px; margin-top: 12px; }
+  .tab { padding: 7px 16px; border-radius: 20px; cursor: pointer; font-size: 14px; background: rgba(255,255,255,.18); user-select: none; }
+  .tab.active { background: #fff; color: var(--blue); font-weight: 600; }
+  .layout { display: flex; gap: 14px; padding: 14px 18px; min-height: 70vh; }
+  .panel { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px; }
+  #left { width: 230px; flex: none; }
+  #right { width: 300px; flex: none; overflow-y: auto; }
+  #center { flex: 1; display: flex; flex-direction: column; gap: 8px; }
+  #map { flex: 1; background: #fbfdff; border: 1px solid var(--line); border-radius: 10px; min-height: 440px; }
+  .field { margin-bottom: 12px; }
+  .field label { display: block; font-size: 12px; color: #5a6b80; margin-bottom: 4px; }
+  .field input, .field select { width: 100%; padding: 8px; border: 1px solid var(--line); border-radius: 8px; font-size: 14px; }
+  .btn { display: block; width: 100%; padding: 10px; border: none; border-radius: 8px; background: var(--blue); color: #fff; font-size: 14px; cursor: pointer; }
+  .btn:hover { background: #0B5FA5; }
+  .hint { font-size: 12px; color: #8a97a8; margin-top: 8px; line-height: 1.6; }
+  .result h3 { font-size: 15px; margin-bottom: 8px; color: var(--blue); }
+  .dist { font-size: 26px; font-weight: 700; color: var(--blue); }
+  .dist small { font-size: 13px; color: #7a8899; font-weight: 400; }
+  .step { font-size: 12.5px; padding: 6px 0; border-bottom: 1px dashed var(--line); }
+  .step .seg { color: var(--purple); }
+  .step .m { color: #7a8899; float: right; }
+  .legend { display: flex; flex-wrap: wrap; gap: 8px; font-size: 11px; margin-top: 8px; }
+  .legend span { display: inline-flex; align-items: center; gap: 4px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+  svg text { font-family: "Microsoft YaHei", sans-serif; }
+</style>
+</head>
+<body>
+<header>
+  <h1>校园最短路径导航系统</h1>
+  <div class="sub">室外图 + 教学楼图 · 后端 C++ Dijkstra</div>
+  <div class="tabs">
+    <div class="tab active" data-view="overview">总览</div>
+    <div class="tab" data-view="outdoor">室外</div>
+    <div class="tab" data-view="indoor">教学楼</div>
+  </div>
+</header>
+
+<div class="layout">
+  <div id="left" class="panel">
+    <div class="field">
+      <label>起点（点选地图或输入名称/编号）</label>
+      <input id="start" placeholder="如 图书馆 / A105 / C05">
+    </div>
+    <div class="field">
+      <label>终点</label>
+      <input id="end" placeholder="如 38号宿舍楼 / B212">
+    </div>
+    <div class="field" id="bldField" style="display:none">
+      <label>楼栋</label>
+      <select id="building"><option>A</option><option>B</option><option>C</option></select>
+    </div>
+    <div class="field" id="flrField" style="display:none">
+      <label>楼层</label>
+      <select id="floor"></select>
+    </div>
+    <button class="btn" id="navBtn">开始导航</button>
+    <div class="hint">提示：跨楼栋路径请切到「总览」查看完整路线。</div>
+    <div class="legend" id="legend"></div>
+  </div>
+
+  <div id="center">
+    <svg id="map" viewBox="0 0 1000 620" preserveAspectRatio="xMidYMid meet"></svg>
+  </div>
+
+  <div id="right" class="panel result">
+    <h3>导航结果</h3>
+    <div id="result">正在连接后端…</div>
+  </div>
+</div>
+
+<script>
+let nodes = {}, edges = {}, adj = {};
+
+const COLORS = {
+  road: '#94a3b8', place: '#0A3D91', gate: '#e74c3c', corridor: '#94a3b8',
+  room: '#f39c12', stair: '#27ae60', elevator: '#6C5CE7', wc: '#00C2FF',
+  exit: '#e67e22', platform: '#16a085'
+};
+const CN = { road:'路口', place:'地点', gate:'正门', corridor:'走廊', room:'教室/房间',
+             stair:'楼梯', elevator:'电梯', wc:'卫生间', exit:'出入口', platform:'平台' };
+
+let view = 'overview', building = 'A', floor = 1;
+let startId = null, endId = null, route = null;
+
+// 总览布局：室外图 + 4 栋楼的楼层堆叠
+const OV = {
+  blds: {
+    A: { x: 645, label: '教学楼A', floors: 5 },
+    B: { x: 770, label: '教学楼B', floors: 5 },
+    C: { x: 895, label: '教学楼C', floors: 5 }
+  },
+  rowH: 55, top: 20
+};
+
+function short(id) { return id.split('-').pop(); }
+function buildingOf(id) {
+  if (id[0] === 'A' || id[0] === 'B' || id[0] === 'C') return id[0];
+  return null;
+}
+
+function visibleIds() {
+  if (view === 'outdoor') return Object.keys(nodes).filter(id => nodes[id].gx !== undefined);
+  if (view === 'indoor') { const p = building + '-F' + floor + '-'; return Object.keys(nodes).filter(id => id.startsWith(p) && nodes[id].fx !== undefined); }
+  return []; // overview 单独处理
+}
+function xy(id) {
+  if (view === 'outdoor') return [nodes[id].gx, nodes[id].gy];
+  return [nodes[id].fx, nodes[id].fy];
+}
+
+// 总览坐标：室外用 gx/gy，室内画进各自楼层堆叠
+function overviewPos(id) {
+  const n = nodes[id];
+  if (n.gx !== undefined && (n.type === 'road' || n.type === 'place' || n.type === 'gate')) {
+    return [20 + n.gx / 100 * 470, 20 + n.gy / 60 * 330];
+  }
+  const b = buildingOf(id);
+  if (b && OV.blds[b]) {
+    const bx = OV.blds[b].x;
+    const f = n.floor || 1;
+    const fx = (n.fx !== undefined ? n.fx : 0);
+    return [bx + (fx / 60) * 72, OV.top + (f - 1) * OV.rowH];
+  }
+  return [600, OV.top + OV.rowH]; // 平台
+}
+
+function ensureArrow(svg) {
+  let defs = svg.querySelector('defs');
+  if (!defs) {
+    defs = document.createElementNS('http://www.w3.org/2000/svg', 'defs');
+    svg.insertBefore(defs, svg.firstChild);
+  }
+  if (!defs.querySelector('#arrow')) {
+    const m = document.createElementNS('http://www.w3.org/2000/svg', 'marker');
+    m.setAttribute('id', 'arrow');
+    m.setAttribute('viewBox', '0 0 10 10');
+    m.setAttribute('refX', '9'); m.setAttribute('refY', '5');
+    m.setAttribute('markerWidth', '6'); m.setAttribute('markerHeight', '6');
+    m.setAttribute('orient', 'auto');
+    const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    p.setAttribute('d', 'M 0 0 L 10 5 L 0 10 z');
+    p.setAttribute('fill', '#ff4757');
+    m.appendChild(p);
+    defs.appendChild(m);
+  }
+}
+
+function addLine(g, x1, y1, x2, y2, color, width, arrow) {
+  const l = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+  l.setAttribute('x1', x1); l.setAttribute('y1', y1); l.setAttribute('x2', x2); l.setAttribute('y2', y2);
+  l.setAttribute('stroke', color); l.setAttribute('stroke-width', width);
+  if (arrow) l.setAttribute('marker-end', 'url(#arrow)');
+  g.appendChild(l);
+  return l;
+}
+
+function drawPath(g, posFn, ids) {
+  if (!route || !route.path) return;
+  const rset = new Set(route.path);
+  for (let i = 0; i < route.path.length - 1; i++) {
+    const a = route.path[i], b = route.path[i + 1];
+    if (!ids.includes(a) || !ids.includes(b)) continue;
+    const [x1, y1] = posFn(a), [x2, y2] = posFn(b);
+    addLine(g, x1, y1, x2, y2, '#ff4757', 4, true);
+  }
+}
+
+// ---------- 各视图渲染 ----------
+function render() {
+  const svg = document.getElementById('map');
+  svg.innerHTML = '';
+  ensureArrow(svg);
+  if (view === 'overview') { renderOverview(svg); return; }
+
+  const ids = visibleIds();
+  const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+  svg.appendChild(g);
+  if (!ids.length) { svg.innerHTML = '<text x="500" y="310" text-anchor="middle" fill="#999">当前视图无数据</text>'; return; }
+
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  ids.forEach(id => { const [x, y] = xy(id); minX = Math.min(minX, x); maxX = Math.max(maxX, x); minY = Math.min(minY, y); maxY = Math.max(maxY, y); });
+  const pad = Math.max((maxX - minX), (maxY - minY), 1) * 0.08 + 2;
+  minX -= pad; maxX += pad; minY -= pad; maxY += pad;
+  const W = 1000, H = 620;
+  const sc = Math.min(W / (maxX - minX), H / (maxY - minY));
+  const tx = (W - (maxX - minX) * sc) / 2, ty = (H - (maxY - minY) * sc) / 2;
+  const P = (x, y) => [tx + (x - minX) * sc, ty + (y - minY) * sc];
+
+  // 边
+  visibleEdges().forEach(e => {
+    const [x1, y1] = P(...xy(e.a)), [x2, y2] = P(...xy(e.b));
+    addLine(g, x1, y1, x2, y2, '#c8d4e4', 1, false);
+  });
+  // 路径
+  drawPath(g, id => P(...xy(id)), ids);
+  // 节点
+  ids.forEach(id => {
+    const [x, y] = P(...xy(id));
+    drawNode(g, id, x, y, xy(id));
+  });
+}
+
+function visibleEdges() {
+  const vis = new Set(visibleIds());
+  return edges.filter(e => vis.has(e.a) && vis.has(e.b));
+}
+
+function drawNode(g, id, x, y, raw) {
+  const d = nodes[id];
+  const r = (d.type === 'road' || d.type === 'corridor') ? 4 : (d.type === 'gate' ? 8 : 7);
+  const c = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+  c.setAttribute('cx', x); c.setAttribute('cy', y); c.setAttribute('r', r);
+  c.setAttribute('fill', COLORS[d.type] || '#999');
+  c.setAttribute('stroke', id === startId ? '#ff4757' : (id === endId ? '#27ae60' : '#fff'));
+  c.setAttribute('stroke-width', id === startId || id === endId ? 3 : 1.2);
+  c.style.cursor = 'pointer';
+  c.addEventListener('click', () => pick(id));
+  g.appendChild(c);
+  if (d.selectable || d.type === 'gate' || d.type === 'room' || view !== 'indoor') {
+    const t = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+    t.setAttribute('x', x); t.setAttribute('y', y - r - 3);
+    t.setAttribute('text-anchor', 'middle'); t.setAttribute('font-size', 11); t.setAttribute('fill', '#33465c');
+    t.textContent = d.selectable ? d.name.replace(/栋\d+层|教学楼|号楼|层/g, '') : short(id);
+    g.appendChild(t);
+  }
+}
+
+// ---------- 总览渲染 ----------
+function renderOverview(svg) {
+  const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+  svg.appendChild(g);
+
+  // 室外边
+  edges.forEach(e => {
+    const A = nodes[e.a], B = nodes[e.b];
+    if (A.gx !== undefined && B.gx !== undefined && A.floor === 0 && B.floor === 0) {
+      const [x1, y1] = overviewPos(e.a), [x2, y2] = overviewPos(e.b);
+      addLine(g, x1, y1, x2, y2, '#d5dfeb', 1, false);
+    }
+  });
+  // 室外节点
+  Object.keys(nodes).forEach(id => {
+    const n = nodes[id];
+    if (n.gx !== undefined && (n.type === 'road' || n.type === 'place' || n.type === 'gate')) {
+      const [x, y] = overviewPos(id);
+      drawNode(g, id, x, y);
+    }
+  });
+
+  // 楼层堆叠背景 + 楼名
+  for (const b in OV.blds) {
+    const bx = OV.blds[b].x, floors = OV.blds[b].floors;
+    for (let f = 1; f <= floors; f++) {
+      const y = OV.top + (f - 1) * OV.rowH;
+      addLine(g, bx, y, bx + 72, y, '#e6edf5', 3, false);
+      const t = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+      t.setAttribute('x', bx + 4); t.setAttribute('y', y - 4);
+      t.setAttribute('font-size', 9); t.setAttribute('fill', '#9aa7b6');
+      t.textContent = f + 'F';
+      g.appendChild(t);
+    }
+    const t = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+    t.setAttribute('x', bx); t.setAttribute('y', OV.top - 14);
+    t.setAttribute('font-size', 11); t.setAttribute('font-weight', '600'); t.setAttribute('fill', '#0A3D91');
+    t.textContent = OV.blds[b].label;
+    g.appendChild(t);
+  }
+
+  // 路径（跨场景完整路线，带箭头）
+  if (route && route.path) {
+    // 先画路径经过的室内节点
+    const inPath = new Set(route.path);
+    route.path.forEach(id => {
+      if (nodes[id].gx !== undefined && (nodes[id].type === 'road' || nodes[id].type === 'place' || nodes[id].type === 'gate')) return;
+      const [x, y] = overviewPos(id);
+      drawNode(g, id, x, y);
+    });
+    // 再画路径线
+    for (let i = 0; i < route.path.length - 1; i++) {
+      const a = route.path[i], b = route.path[i + 1];
+      const [x1, y1] = overviewPos(a), [x2, y2] = overviewPos(b);
+      addLine(g, x1, y1, x2, y2, '#ff4757', 4, true);
+    }
+  }
+}
+
+// ---------- 交互 ----------
+function pick(id) {
+  if (!startId || (startId && endId)) { startId = id; endId = null; route = null; }
+  else if (id !== startId) { endId = id; compute(); }
+  document.getElementById('start').value = startId;
+  document.getElementById('end').value = endId || '';
+  render();
+}
+
+async function compute() {
+  if (!startId || !endId) { alert('请先选择起点和终点'); return; }
+  const r = await fetch('/route?from=' + encodeURIComponent(startId) + '&to=' + encodeURIComponent(endId));
+  route = await r.json();
+  if (route.error) { document.getElementById('result').innerHTML = '<p>两点不连通。</p>'; route = null; }
+  else renderResult();
+  render();
+}
+
+function renderResult() {
+  const sec = route.dist / 1.3;
+  let html = `<div class="dist">${route.dist.toFixed(1)} m <small>约 ${Math.floor(sec/60)} 分 ${Math.round(sec%60)} 秒 · ${route.path.length} 个点</small></div>`;
+  route.steps.forEach((s, i) => {
+    html += `<div class="step">${i+1}. ${s.a} → ${s.b}<br><span class="seg">${s.seg}</span><span class="m">${s.w.toFixed(1)} m</span></div>`;
+  });
+  document.getElementById('result').innerHTML = html;
+}
+
+function findId(q) {
+  q = q.trim(); if (!q) return null;
+  if (nodes[q]) return q;
+  const hits = Object.keys(nodes).filter(id => id.includes(q) || nodes[id].name.includes(q) || id.split('-').pop() === q);
+  return hits.length ? hits[0] : null;
+}
+
+// ---------- 事件 ----------
+document.querySelectorAll('.tab').forEach(t => t.addEventListener('click', () => {
+  document.querySelectorAll('.tab').forEach(x => x.classList.remove('active'));
+  t.classList.add('active');
+  view = t.dataset.view;
+  document.getElementById('bldField').style.display = view === 'indoor' ? '' : 'none';
+  document.getElementById('flrField').style.display = view === 'indoor' ? '' : 'none';
+  const flr = document.getElementById('floor');
+  if (view === 'indoor') { flr.innerHTML = ''; for (let i = 1; i <= 5; i++) flr.add(new Option(i + 'F', i)); floor = 1; }
+  render();
+}));
+document.getElementById('building').addEventListener('change', e => { building = e.target.value; render(); });
+document.getElementById('floor').addEventListener('change', e => { floor = parseInt(e.target.value); render(); });
+document.getElementById('navBtn').addEventListener('click', () => {
+  startId = findId(document.getElementById('start').value);
+  endId = findId(document.getElementById('end').value);
+  if (!startId || !endId) { alert('找不到起点或终点，请检查输入（可输入完整编号或名称）。'); return; }
+  compute();
+});
+
+(function legend() {
+  let html = '';
+  for (const k in CN) html += `<span><span class="dot" style="background:${COLORS[k]}"></span>${CN[k]}</span>`;
+  document.getElementById('legend').innerHTML = html;
+})();
+
+(async function init() {
+  try {
+    const r = await fetch('/data');
+    const data = await r.json();
+    nodes = data.nodes; edges = data.edges;
+    edges.forEach(e => {
+      (adj[e.a] = adj[e.a] || []).push({ to: e.b, w: e.w });
+      (adj[e.b] = adj[e.b] || []).push({ to: e.a, w: e.w });
+    });
+    document.getElementById('result').innerHTML = '选择起终点后点击「开始导航」。跨场景路径请切到「总览」查看。';
+    render();
+  } catch (e) {
+    document.getElementById('result').innerHTML = '<p style="color:#e74c3c">连不上后端。<br>请先运行 <b>main.exe --serve</b>，<br>再用浏览器打开 http://localhost:8080/</p>';
+  }
+})();
+</script>
+</body>
+</html>

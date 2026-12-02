@@ -1,0 +1,5 @@
+﻿node_id,name,type,guide_no,x,y,source,note
+# OUT-001,<地点名称>,place,<信息一览表编号>,<x>,<y>,<来源>,<备注>
+# OUT-002,<路口名称>,road_junction,,<x>,<y>,<来源>,<备注>
+# OUT-003,<楼栋门名称>,gate,,<x>,<y>,<来源>,<绑定到哪个地点>
+# type: road_junction | place | gate | campus_gate ; x/y 为统一坐标系平面坐标(m)，待补充

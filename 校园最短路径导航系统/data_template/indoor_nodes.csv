@@ -1,0 +1,9 @@
+﻿node_id,building,floor,type,name,corridor_no,room_no,x,y,accessible,note
+# A-3-C05,A,3,corridor,<走廊节点名称>,C05,,<布局x>,<布局y>,1,<所属走廊分段>
+# A-3-R05,A,3,room,<房间名称>,,<房间编号>,<布局x>,<布局y>,1,<挂接的走廊节点>
+# A-3-S1,A,3,stair,<楼梯口名称>,,S1,<布局x>,<布局y>,0,<楼梯竖井编号>
+# A-3-L1,A,3,elevator,<电梯口名称>,,L1,<布局x>,<布局y>,1,<停靠层说明>
+# A-3-W1,A,3,restroom,<卫生间名称>,,W1,<布局x>,<布局y>,1,<备注>
+# A-1-G1,A,1,gate,<出入口名称>,,G1,<布局x>,<布局y>,1,<锚点见 gate_anchors.csv>
+# type: corridor | room | restroom | stair | elevator | gate | hall ; building: A|B|C ; floor: 1..5
+# x/y 仅供前端绘图，不参与最短路；room_no 采用所给平面图中的房间编号（待逐条核对）

@@ -1,0 +1,4 @@
+﻿link_id,from_id,to_id,via,kind,from_floor,to_floor,time_cost_s,accessible,note
+# VL-001,<3F楼梯副本>,<2F楼梯副本>,S1,stair,3,2,<折算s>,0,<爬升折算，待标定>
+# VL-002,<3F电梯副本>,<2F电梯副本>,L1,elevator,3,2,<折算s>,1,<含等待时间，待标定>
+# kind: stair | elevator ; via 采用资料中的 S1-S4 / L1 ; 电梯不每层停靠时须逐段登记

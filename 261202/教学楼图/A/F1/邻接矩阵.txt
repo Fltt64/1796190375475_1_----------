@@ -1,0 +1,78 @@
+/* ============================================================
+ * A 楼 1F 邻接矩阵（无向带权图，权值单位：米）
+ * 数据来源：图\表.txt（教室开间 8.4 m 标定；1 格 = 1.05 m）
+ * 节点数 N = 46；矩阵对称；arcs[i][i] = 0；INF 表示无直接连边
+ * 生成日期：2026-12-01
+ * 权值口径：等效米（= 时间 × 1.3 m/s）。楼梯层间 15.6 m/层（12 s），
+ *           电梯层间 3.5 m/层（2.7 s），电梯口挂接 21.5 m（含半次等候 19.5 m，
+ *           进+出合计等候 39 m ≈ 30 s）；其余为实测/推算距离。
+ * ============================================================ */
+
+#define N    46
+#define INF  1e9
+
+/* 顶点表：下标 -> 名称（顺序与矩阵行列一致） */
+static const char *VEX[N] = {
+    "C01", "C02", "C03", "C04", "C05", "C06", "C07", "C08", "C09", "C10", "C11", "C12", "C13",
+    "C14", "C15", "C16", "C17", "C18", "C19", "C20", "C21", "A105", "A106", "A107", "A109",
+    "A110", "A111", "A112", "A113", "A114", "A117", "A118", "A119", "A120", "A121", "A122",
+    "S1", "S2", "S3", "S4", "L1", "W1", "W2", "A正门", "出口A-B 1-1", "出口A-B 1-2"
+}
+
+/* 邻接矩阵：arcs[i][j] = 顶点 i 到 j 的直接距离（米） */
+static const double arcs[N][N] = {
+    /*                    C01 */ { 0.00, 8.40, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 6.30, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 2.00, INF, INF, INF, INF, INF, INF, INF, INF },
+    /*                    C02 */ { 8.40, 0.00, 8.40, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 1.50, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF },
+    /*                    C03 */ { INF, 8.40, 0.00, 4.20, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 1.50, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 1.50, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF },
+    /*                    C04 */ { INF, INF, 4.20, 0.00, 4.20, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 1.50, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF },
+    /*                    C05 */ { INF, INF, INF, 4.20, 0.00, 10.50, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 1.50, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 1.50, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF },
+    /*                    C06 */ { INF, INF, INF, INF, 10.50, 0.00, 10.50, INF, 5.25, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF },
+    /*                    C07 */ { INF, INF, INF, INF, INF, 10.50, 0.00, 8.40, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 2.00, INF, INF, INF, INF, INF, INF },
+    /*                    C08 */ { INF, INF, INF, INF, INF, INF, 8.40, 0.00, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 2.50, INF },
+    /*                    C09 */ { INF, INF, INF, INF, INF, 5.25, INF, INF, 0.00, 8.40, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 1.50, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF },
+    /*                    C10 */ { INF, INF, INF, INF, INF, INF, INF, INF, 8.40, 0.00, 7.35, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 1.50, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 2.00, INF, INF, INF },
+    /*                    C11 */ { INF, INF, INF, INF, INF, INF, INF, INF, INF, 7.35, 0.00, 6.30, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 2.00, INF, 21.50, INF, INF, INF, INF, INF },
+    /*                    C12 */ { INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 6.30, 0.00, 5.25, INF, INF, INF, INF, INF, INF, INF, 12.60, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF },
+    /*                    C13 */ { INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 5.25, 0.00, 10.50, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 1.50, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF },
+    /*                    C14 */ { INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 10.50, 0.00, 8.40, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 2.50, INF, INF },
+    /*                    C15 */ { INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 8.40, 0.00, 7.35, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 1.50, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF },
+    /*                    C16 */ { INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 7.35, 0.00, 4.20, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 1.50, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF },
+    /*                    C17 */ { INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 4.20, 0.00, 6.30, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF },
+    /*                    C18 */ { INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 6.30, 0.00, 7.35, INF, INF, INF, INF, INF, INF, INF, INF, 1.50, INF, INF, INF, INF, INF, INF, INF, INF, 2.00, INF, INF, INF, INF, INF, INF, INF, INF, INF },
+    /*                    C19 */ { INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 7.35, 0.00, 7.35, INF, INF, INF, INF, INF, INF, 1.50, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 2.00, INF, INF, INF, INF },
+    /*                    C20 */ { 6.30, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 7.35, 0.00, INF, INF, INF, INF, 1.50, 1.50, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF },
+    /*                    C21 */ { INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 12.60, INF, INF, INF, INF, INF, INF, INF, INF, 0.00, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 2.50 },
+    /*                   A105 */ { INF, INF, INF, INF, 1.50, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 0.00, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF },
+    /*                   A106 */ { INF, INF, INF, 1.50, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 0.00, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF },
+    /*                   A107 */ { INF, INF, 1.50, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 0.00, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF },
+    /*                   A109 */ { INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 1.50, INF, INF, INF, INF, 0.00, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF },
+    /*                   A110 */ { INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 1.50, INF, INF, INF, INF, INF, 0.00, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF },
+    /*                   A111 */ { INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 1.50, INF, INF, INF, INF, INF, INF, INF, 0.00, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF },
+    /*                   A112 */ { INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 1.50, INF, INF, INF, INF, INF, INF, INF, INF, INF, 0.00, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF },
+    /*                   A113 */ { INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 1.50, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 0.00, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF },
+    /*                   A114 */ { INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 1.50, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 0.00, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF },
+    /*                   A117 */ { INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 1.50, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 0.00, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF },
+    /*                   A118 */ { INF, INF, INF, INF, INF, INF, INF, INF, INF, 1.50, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 0.00, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF },
+    /*                   A119 */ { INF, INF, INF, INF, INF, INF, INF, INF, 1.50, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 0.00, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF },
+    /*                   A120 */ { INF, INF, INF, INF, 1.50, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 0.00, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF },
+    /*                   A121 */ { INF, INF, 1.50, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 0.00, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF },
+    /*                   A122 */ { INF, 1.50, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 0.00, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF },
+    /*                     S1 */ { INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 2.00, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 0.00, INF, INF, INF, INF, INF, INF, INF, INF, INF },
+    /*                     S2 */ { 2.00, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 0.00, INF, INF, INF, INF, INF, INF, INF, INF },
+    /*                     S3 */ { INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 2.00, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 0.00, INF, INF, INF, INF, INF, INF, INF },
+    /*                     S4 */ { INF, INF, INF, INF, INF, INF, 2.00, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 0.00, INF, INF, INF, INF, INF, INF },
+    /*                     L1 */ { INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 21.50, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 0.00, INF, INF, INF, INF, INF },
+    /*                     W1 */ { INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 2.00, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 0.00, INF, INF, INF, INF },
+    /*                     W2 */ { INF, INF, INF, INF, INF, INF, INF, INF, INF, 2.00, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 0.00, INF, INF, INF },
+    /*                    A正门 */ { INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 2.50, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 0.00, INF, INF },
+    /*              出口A-B 1-1 */ { INF, INF, INF, INF, INF, INF, INF, 2.50, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 0.00, INF },
+    /*              出口A-B 1-2 */ { INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 2.50, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, INF, 0.00 },
+};
+
+/* 按名字查下标，找不到返回 -1 */
+static int indexOf(const char *name)
+{
+    for (int i = 0; i < N; ++i)
+        if (strcmp(VEX[i], name) == 0) return i;
+    return -1;
+}

@@ -1,0 +1,5 @@
+﻿edge_id,from_id,to_id,length_m,time_s,kind,accessible,note
+# IE-001,<走廊节点A>,<走廊节点B>,<长度m>,<时间s>,corridor_segment,1,<按平面图分段说明转录>
+# IE-002,<房间ID>,<走廊节点ID>,<长度m>,<时间s>,room_door,1,<房间门到走廊>
+# IE-003,<门ID>,<门厅ID>,<长度m>,<时间s>,gate_link,1,<备注>
+# kind: corridor_segment | room_door | hall_link | gate_link ; 权值 >= 0

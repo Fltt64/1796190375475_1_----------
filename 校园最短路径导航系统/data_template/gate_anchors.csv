@@ -1,0 +1,4 @@
+﻿anchor_id,indoor_gate_id,outdoor_node_id,building,floor,link_type,length_m,time_s,note
+# GA-001,<门节点ID>,<室外节点ID>,A,1,main_gate,<长度m>,<时间s>,<备注>
+# GA-002,<连廊出口ID>,<相邻楼栋门ID>,A,2,skybridge,<长度m>,<时间s>,<未确认前不要填此行>
+# link_type: main_gate | skybridge | exit_to_road ; 跨楼连廊对应关系与权重待补充

@@ -1,0 +1,9 @@
+{
+  "walk_speed_mps": "<待标定>",
+  "elevator_wait_s": "<待标定>",
+  "stair_floor_penalty": "<待标定>",
+  "epsilon": 1e-9,
+  "preference_modes": ["shortest_distance", "shortest_time", "elevator_first", "step_free"],
+  "data_status": "PLACEHOLDER",
+  "note": "所有 <待标定> 字段不得当作实测值；补充数据后把 data_status 改为 REAL。"
+}

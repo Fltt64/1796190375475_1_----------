@@ -1,0 +1,1890 @@
+河海大学常州新校区 · 校园导航系统（校核版 v2.1）完整代码合集
+本合集按文件分别给出全部内容，与工作区内源文件逐字一致。
+
+==============================================================================
+文件：campus_nav.cpp
+==============================================================================
+/* ============================================================================
+ * 课题：河海大学常州新校区（长荡湖校区）· 校园导航系统
+ *       数据结构课程设计 · 选题十三  —— 校核版 v2.1（依据校方《楼栋信息一览表》重排地图）
+ * 参考教材：严蔚敏《数据结构（C 语言版）》第 7 章 图
+ * 核心算法：邻接表 + 手写可扩容二叉最小堆 + Dijkstra 单源最短路径
+ *           + 手写哈希索引（顶点名 -> 下标，均摊 O(1)）
+ *
+ * 编译： g++ -std=c++11 campus_nav.cpp -o campus_nav.exe
+ *        （或 cl /EHsc campus_nav.cpp）
+ * 运行： ./campus_nav.exe               交互式查询
+ *       ./campus_nav.exe --selftest    内置正确性自检（两版对拍 / 松弛不等式 /
+ *                                      路径回溯 / 不可达边界）
+ * 扩展： 同目录 map_data.txt 可新增地点与道路、覆盖边权；格式见 buildMapFileHelp()
+ *
+ * 设计要点（保留并强化原设计）：
+ *   1) 电梯 / 楼梯被建模为「同一竖井在不同楼层的顶点副本 + 层间带权边」，
+ *      因此「一楼出楼不乘梯」「高楼层优先乘梯」等分支由图拓扑自然给出，
+ *      流程中没有任何 if-else 特判 —— 这是本设计最主要的建模思想。
+ *   2) 每座教学楼 4 个一楼入口都是普通顶点，Dijkstra 自动挑选最省脚力的门。
+ *   3) 一次 Dijkstra 求出到全部顶点的最短距离，多目标复用、按语义分段回溯。
+ *   4) 除 iostream / string 外，图、哈希、堆、路径回溯全部自己编写，
+ *      符合指导书「除栈与队列可用现成模板，其它都自己编写」的要求。
+ *
+ * 说明：本系统的「地图」是图论拓扑示意图，坐标为教学用抽象网格坐标，
+ *       不含真实经纬度、不加载任何地理底图瓦片、不绘制行政区划边界。
+ * ============================================================================ */
+#define _CRT_SECURE_NO_WARNINGS
+#include <iostream>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <iomanip>
+#include <cctype>
+#include <cmath>
+#include <ctime>
+#include <string>
+#ifdef _WIN32
+#include <windows.h>
+#endif
+using namespace std;
+
+/* ---------------------------- 一、常量与规模 ---------------------------- */
+const int    MAXV      = 4096;          // 最大顶点数（v1.0 为 1000，此处放宽以支持扩展）
+const int    MAXE      = 20000;         // 最大无向边条数（邻接表存 2*MAXE 个表项）
+const int    NAME_LEN  = 40;            // 中文显示名最大字节数
+const int    CODE_LEN  = 24;            // 内部编码最大长度
+const int    HASH_SIZE = 8192;          // 哈希桶数（2 的幂）
+const double INF       = 1e18;
+const double WALK_SPD  = 1.3;           // 折算步行速度 1.3 m/s
+const double GRID_M    = 8.0;           // 1 个示意网格单位折算 8 米（校核：宿舍区->教学区约 400~500 m）
+const double ROAD_K    = 1.60 * GRID_M; // 室外道路绕行系数
+const double LINK_K    = 1.30 * GRID_M; // 建筑接入步道系数
+const double EPS       = 1e-9;
+
+/* 示意网格范围：x 向东 0~100，y 向南 0~60，与导览图主体长宽比一致。
+   北门(3号门) 在上边界中点、南门(1号门) 在下边界中点，
+   东门(2号门) 在右边界、西门临西侧水系（校河）。
+   ASCII 示意图与 HTML 页面共用此坐标域与同一比例系数，避免换算失真。 */
+const double MAP_X = 100.0, MAP_Y = 60.0;
+static const char BLD[4] = { 'A', 'B', 'C', 'D' };  // 公共教学楼(02) A/B/C/D 区
+static const int  TEACH_N = 4;
+
+const int DORM_F = 6, DORM_R = 6;       // 宿舍 6 层，每层 01~06（与 v1.0 注释一致）
+const int TCH_F  = 5, TCH_R  = 6;       // 教学楼 5 层，每层 01~06 教室
+
+/* 自拟等效距离（单位：米），依据见报告 4.3 节 */
+const double W_ROOM_NEAR  = 12.0;       // 近端房间 <-> 本层走廊
+const double W_ROOM_FAR   = 20.0;       // 远端房间 <-> 本层走廊
+const double W_HALL_ELEV  = 10.0;       // 本层走廊 <-> 本层电梯口
+const double W_HALL_STAIR = 12.0;       // 本层走廊 <-> 本层楼梯口
+const double W_ELEV_FLOOR = 22.0;       // 电梯相邻层（层高 + 等待折算）
+const double W_STAIR_FLOOR= 34.0;       // 楼梯相邻层（爬升 + 体力折算）
+const double W_E1_GATE    = 18.0;       // 一楼电梯口 <-> 楼栋大门
+const double W_C1_GATE    = 22.0;       // 一楼走廊   <-> 楼栋大门（不乘梯直连）
+
+/* ------------------------- 二、数据结构定义 ------------------------- */
+/* （1）顶点类别：用枚举显式记录语义，取代 v1.0 靠字符串前缀猜语义的做法。
+        新增任意节点后，分段路线标签自动正确，无需改 stageName()。 */
+enum VKind {
+    K_POI = 0,      // 可选地点（图书馆、食堂、操场等）
+    K_ROAD,         // 室外路口
+    K_GATE,         // 楼栋大门
+    K_ENTRANCE,     // 教学楼一楼入口
+    K_HALL,         // 门厅
+    K_CORRIDOR,     // 楼层走廊
+    K_ROOM,         // 宿舍房间 / 教室
+    K_ELEVATOR,     // 电梯口
+    K_STAIR         // 楼梯口
+};
+
+struct Vertex {
+    char   code[CODE_LEN];      // 内部编码（唯一键）
+    char   name[NAME_LEN];      // 中文显示名
+    int    kind;                // VKind
+    int    floor;               // 所在楼层（室外节点为 0）
+    double x, y;                // 示意网格坐标 x:0~100（东）, y:0~60（南）
+    bool   selectable;          // 是否出现在「地点一览」中
+    char   mapNo[12];           // 校方《楼栋信息一览表》编号（01 / 38 / 42 ...）
+};
+
+/* （2）带权无向图的邻接表（教材 7.2 节，链式前向星写法）。
+        v1.0 用 1000x1000 邻接矩阵（8 MB，且 O(n^2) 初始化与扫描）；
+        校园图是稀疏图，邻接表把空间降到 O(n+m)，松弛只遍历真实出边。 */
+struct EdgeNode {
+    int    to;
+    double w;
+    int    next;
+};
+
+struct ALGraph {
+    Vertex   vexs[MAXV];
+    int      head[MAXV];
+    EdgeNode edges[MAXE * 2];
+    int      vexnum;            // 顶点数
+    int      edgenum;           // 无向边条数
+    int      ecnt;              // 已使用的边表项数
+};
+static ALGraph G;
+
+/* （3）手写哈希索引：链地址法，把 findVex 从 O(n) 降到均摊 O(1)。
+        注意：哈希相等只是候选，必须用 strcmp 二次确认，防碰撞误判。 */
+struct HashNode { int idx; int next; };
+struct NameIndex {
+    int       bucket[HASH_SIZE];
+    HashNode  nodes[MAXV];
+    int       cnt;
+    void init() {
+        for (int i = 0; i < HASH_SIZE; ++i) bucket[i] = -1;
+        cnt = 0;
+    }
+    unsigned int hash(const char* s) const {
+        unsigned int h = 2166136261u;                 // FNV-1a
+        while (*s) { h ^= (unsigned char)*s++; h *= 16777619u; }
+        return h & (HASH_SIZE - 1);
+    }
+    void insert(const char* s, int idx) {
+        if (cnt >= MAXV) return;
+        unsigned int b = hash(s);
+        nodes[cnt].idx = idx;  nodes[cnt].next = bucket[b];
+        bucket[b] = cnt++;
+    }
+    int find(const char* s) const {
+        for (int e = bucket[hash(s)]; e != -1; e = nodes[e].next)
+            if (strcmp(G.vexs[nodes[e].idx].code, s) == 0) return nodes[e].idx;
+        return -1;
+    }
+};
+static NameIndex IDX;
+
+/* （4）手写二叉最小堆：数组实现 + 惰性删除 + 动态扩容。
+        v1.0 固定容量 MAXV*20，成功松弛次数上界其实是边数 m，
+        扩展道路后存在越界写风险；此处按需要倍增扩容，彻底消除该隐患。 */
+struct HeapNode { double key; int v; };
+struct MinHeap {
+    HeapNode* a;
+    int sz, cap;
+    MinHeap() : a(NULL), sz(0), cap(0) {}
+    ~MinHeap() { if (a) delete[] a; }
+    void reserve(int need) {
+        if (need <= cap) return;
+        int nc = cap ? cap : 1024;
+        while (nc < need) nc *= 2;
+        HeapNode* na = new HeapNode[nc];
+        for (int i = 0; i < sz; ++i) na[i] = a[i];
+        delete[] a;  a = na;  cap = nc;
+    }
+    bool empty() const { return sz == 0; }
+    void push(double k, int v) {                    // 上浮 O(log n)
+        reserve(sz + 1);
+        int i = sz++;
+        while (i > 0) {
+            int p = (i - 1) / 2;
+            if (a[p].key <= k) break;
+            a[i] = a[p];  i = p;
+        }
+        a[i].key = k;  a[i].v = v;
+    }
+    bool pop(double& k, int& v) {                   // 下沉 O(log n)
+        if (sz == 0) return false;
+        k = a[0].key;  v = a[0].v;
+        HeapNode x = a[--sz];
+        if (sz > 0) {
+            int i = 0;
+            while (2 * i + 1 < sz) {
+                int c = 2 * i + 1;
+                if (c + 1 < sz && a[c + 1].key < a[c].key) ++c;
+                if (a[c].key >= x.key) break;
+                a[i] = a[c];  i = c;
+            }
+            a[i] = x;
+        }
+        return true;
+    }
+};
+
+/* --------------------------- 三、图的基本操作 --------------------------- */
+void initGraph() {
+    G.vexnum = G.edgenum = G.ecnt = 0;
+    for (int i = 0; i < MAXV; ++i) G.head[i] = -1;   // O(n)，不再是 O(n^2)
+    IDX.init();
+}
+
+int findVex(const char* s) { return IDX.find(s); }
+
+int addVex(const char* code, const char* name, int kind,
+           double x, double y, bool selectable, int floor = 0,
+           const char* mapNo = "") {
+    int k = findVex(code);
+    if (k >= 0) return k;
+    if (G.vexnum >= MAXV) { cerr << "[错误] 顶点数超过 MAXV=" << MAXV << "\n"; return -1; }
+    int i = G.vexnum++;
+    snprintf(G.vexs[i].code, CODE_LEN, "%s", code);
+    snprintf(G.vexs[i].name, NAME_LEN, "%s", name);
+    G.vexs[i].kind = kind;
+    G.vexs[i].floor = floor;
+    G.vexs[i].x = x;  G.vexs[i].y = y;
+    G.vexs[i].selectable = selectable;
+    snprintf(G.vexs[i].mapNo, sizeof(G.vexs[i].mapNo), "%s", mapNo ? mapNo : "");
+    G.head[i] = -1;
+    IDX.insert(G.vexs[i].code, i);
+    return i;
+}
+
+/* 取两点间边权；不存在返回 INF。用于路线明细的分段累加。 */
+double edgeWeight(int u, int v) {
+    for (int e = G.head[u]; e != -1; e = G.edges[e].next)
+        if (G.edges[e].to == v) return G.edges[e].w;
+    return INF;
+}
+
+/* 添加 / 覆盖一条无向带权边。Dijkstra 要求非负权，此处显式校验。
+   cover=true 时用于 map_data.txt 覆盖已有边权（v1.0 只能跳过，无法更新）。 */
+bool addEdge(const char* a, const char* b, double w, bool cover = false) {
+    if (w < 0) { cerr << "[错误] 出现负权边 " << a << "-" << b << "\n"; return false; }
+    int i = findVex(a), j = findVex(b);
+    if (i < 0 || j < 0 || i == j) { cerr << "[错误] 边端点不存在 " << a << "-" << b << "\n"; return false; }
+    for (int e = G.head[i]; e != -1; e = G.edges[e].next) {
+        if (G.edges[e].to == j) {
+            if (cover) {
+                G.edges[e].w = w;
+                for (int f = G.head[j]; f != -1; f = G.edges[f].next)
+                    if (G.edges[f].to == i) { G.edges[f].w = w; break; }
+            }
+            return true;                                   // 已存在，不重复计数
+        }
+    }
+    if (G.ecnt + 2 > MAXE * 2) { cerr << "[错误] 边数超过 MAXE=" << MAXE << "\n"; return false; }
+    G.edges[G.ecnt].to = j; G.edges[G.ecnt].w = w; G.edges[G.ecnt].next = G.head[i]; G.head[i] = G.ecnt++;
+    G.edges[G.ecnt].to = i; G.edges[G.ecnt].w = w; G.edges[G.ecnt].next = G.head[j]; G.head[j] = G.ecnt++;
+    ++G.edgenum;
+    return true;
+}
+
+/* 由示意坐标折算道路长度：避免手写大量魔数，新增道路自动获得合理权值。 */
+double roadWeight(const char* a, const char* b, double k) {
+    int i = findVex(a), j = findVex(b);
+    if (i < 0 || j < 0) return 0.0;
+    double dx = G.vexs[i].x - G.vexs[j].x, dy = G.vexs[i].y - G.vexs[j].y;
+    double w = sqrt(dx * dx + dy * dy) * k;
+    return w < 5.0 ? 5.0 : w;                              // 最小 5 m，避免出现零权边
+}
+
+/* --------------------------- 四、校园图构建 --------------------------- */
+/* 布局依据：校方《楼栋信息一览表》与「内核外环、两轴穿玉带」总体规划——
+   北门(3号门) 在上、南门(1号门) 在下、东门(2号门) 在右、西门临西侧水系；
+   图书馆(01) 居中为「定海神针」，公共教学楼(02) 的 A/B/C/D 区环列其北、西侧；
+   一食堂(19) 在西、二食堂(42) 在北、三食堂(54) 在东；
+   11-18 / 36-41 / 45-53 为学生宿舍组团，38号宿舍楼属 36-41 组团；
+   体育场(10，即本系统「操场」) 在西南，43 体育场在东北。
+   坐标为 0~100 x 0~60 的教学示意网格，非真实地理坐标。 */
+struct PlaceDef {
+    const char* code; const char* name; const char* mapNo;
+    double x, y; int kind;
+};
+static const PlaceDef PLACES[] = {
+    {"D38-GATE", "38号宿舍楼", "38",  64,  8, K_GATE},   // 36-41 学生宿舍组团
+    {"A-H",      "A教学楼",   "02A", 56, 20, K_HALL},   // 公共教学楼(02) A 区
+    {"B-H",      "B教学楼",   "02B", 44, 20, K_HALL},
+    {"C-H",      "C教学楼",   "02C", 38, 30, K_HALL},
+    {"D-H",      "D教学楼",   "02D", 40, 38, K_HALL},
+    {"LIB",      "图书馆",     "01", 50, 30, K_POI},    // 校园正中，南北轴交汇
+    {"FIELD",    "操场",       "10", 16, 48, K_POI},    // 10 体育场（红色跑道）
+    {"CANT1",    "1食堂",      "19", 18, 24, K_POI},    // 19 一食堂
+    {"CANT2",    "2食堂",      "42", 72, 14, K_POI},    // 42 二食堂
+    {"CANT3",    "3食堂",      "54", 84, 28, K_POI}     // 54 三食堂
+};
+static const int PLACE_N = (int)(sizeof(PLACES) / sizeof(PLACES[0]));
+
+/* 路网 = 外环(8 路口) + 南北中轴 + 东西轴 + 内核环(4 路口)，对应「一环两轴」。 */
+struct RoadPt { const char* code; double x, y; };
+static const RoadPt ROADS[] = {
+    {"P0",  50,  4}, {"P1",  78,  8}, {"P2",  94, 30}, {"P3",  78, 52},
+    {"P4",  50, 56}, {"P5",  22, 52}, {"P6",   6, 30}, {"P7",  22,  8},
+    {"P8",  50, 24}, {"P9",  50, 40}, {"P10", 36, 30}, {"P11", 66, 30}
+};
+static const int ROAD_N = (int)(sizeof(ROADS) / sizeof(ROADS[0]));
+
+static const char* ROAD_LINKS[][2] = {
+    /* 外环北路 -> 外环东路 -> 外环南路 -> 外环西路 */
+    {"P0","P1"},{"P1","P2"},{"P2","P3"},{"P3","P4"},{"P4","P5"},
+    {"P5","P6"},{"P6","P7"},{"P7","P0"},
+    /* 南北中轴（北门 -> 图书馆 -> 南门） */
+    {"P0","P8"},{"P8","P9"},{"P9","P4"},
+    /* 东西轴（西门 -> 图书馆 -> 东门） */
+    {"P6","P10"},{"P10","P11"},{"P11","P2"},
+    /* 内核环路（围绕中央图书馆与水系） */
+    {"P8","P11"},{"P11","P9"},{"P9","P10"},{"P10","P8"},
+    /* 组团联络 */
+    {"P7","P8"},{"P1","P11"},{"P3","P9"},{"P5","P10"}
+};
+static const int LINK_N = (int)(sizeof(ROAD_LINKS) / sizeof(ROAD_LINKS[0]));
+
+/* 仅由「代表点」直接接入路网的建筑（教学楼走 4 入口，见 buildTeaching）。 */
+static const char* PLACE_LINKS[][2] = {
+    {"D38-GATE","P1"}, {"D38-GATE","P0"},
+    {"LIB","P8"}, {"LIB","P9"}, {"LIB","P10"}, {"LIB","P11"},
+    {"FIELD","P5"}, {"FIELD","P6"},
+    {"CANT1","P6"}, {"CANT1","P7"},
+    {"CANT2","P1"}, {"CANT2","P11"},
+    {"CANT3","P2"}, {"CANT3","P11"}
+};
+static const int PLINK_N = (int)(sizeof(PLACE_LINKS) / sizeof(PLACE_LINKS[0]));
+
+void buildOutdoor() {
+    char nm[NAME_LEN];
+    for (int i = 0; i < ROAD_N; ++i) {
+        snprintf(nm, NAME_LEN, "校园路口 %s", ROADS[i].code);
+        addVex(ROADS[i].code, nm, K_ROAD, ROADS[i].x, ROADS[i].y, false);
+    }
+    for (int i = 0; i < PLACE_N; ++i)
+        addVex(PLACES[i].code, PLACES[i].name, PLACES[i].kind,
+               PLACES[i].x, PLACES[i].y, true, 0, PLACES[i].mapNo);
+    for (int i = 0; i < LINK_N; ++i)
+        addEdge(ROAD_LINKS[i][0], ROAD_LINKS[i][1],
+                roadWeight(ROAD_LINKS[i][0], ROAD_LINKS[i][1], ROAD_K));
+    for (int i = 0; i < PLINK_N; ++i)
+        addEdge(PLACE_LINKS[i][0], PLACE_LINKS[i][1],
+                roadWeight(PLACE_LINKS[i][0], PLACE_LINKS[i][1], LINK_K));
+}
+
+/* 宿舍楼内部：6 层 x（房间 / 走廊 / 电梯口 / 楼梯口）。
+   一楼同时有「走廊直连大门」与「电梯口连大门」，前者更短，
+   故一楼出发不会被选中电梯边 —— 这就是「一楼不乘电梯」的自动实现。 */
+void buildDorm() {
+    char a[CODE_LEN], b[CODE_LEN], na[NAME_LEN], nb[NAME_LEN];
+    const double X = 64, Y = 8;      // 与 38号宿舍楼(36-41 组团) 的示意坐标一致
+    for (int f = 1; f <= DORM_F; ++f) {
+        snprintf(a, CODE_LEN, "D38-%d-C", f);
+        snprintf(na, NAME_LEN, "38号楼%d层走廊", f);
+        addVex(a, na, K_CORRIDOR, X, Y, false, f);
+        for (int r = 1; r <= DORM_R; ++r) {
+            snprintf(b, CODE_LEN, "D38-%d-R%02d", f, r);
+            snprintf(nb, NAME_LEN, "38号楼%d层%02d室", f, r);
+            addVex(b, nb, K_ROOM, X, Y, false, f);
+            addEdge(a, b, r <= 3 ? W_ROOM_NEAR : W_ROOM_FAR);
+        }
+        snprintf(b, CODE_LEN, "D38-%d-E", f);
+        snprintf(nb, NAME_LEN, "38号楼电梯口%dF", f);
+        addVex(b, nb, K_ELEVATOR, X, Y, false, f);
+        addEdge(a, b, W_HALL_ELEV);
+        snprintf(b, CODE_LEN, "D38-%d-S", f);
+        snprintf(nb, NAME_LEN, "38号楼楼梯口%dF", f);
+        addVex(b, nb, K_STAIR, X, Y, false, f);
+        addEdge(a, b, W_HALL_STAIR);
+        if (f > 1) {
+            snprintf(a, CODE_LEN, "D38-%d-E", f); snprintf(b, CODE_LEN, "D38-%d-E", f - 1);
+            addEdge(a, b, W_ELEV_FLOOR);                  // 电梯竖井层间边
+            snprintf(a, CODE_LEN, "D38-%d-S", f); snprintf(b, CODE_LEN, "D38-%d-S", f - 1);
+            addEdge(a, b, W_STAIR_FLOOR);                 // 楼梯：备选垂直通道
+        }
+    }
+    addEdge("D38-1-C", "D38-GATE", W_C1_GATE);
+    addEdge("D38-1-E", "D38-GATE", W_E1_GATE);
+}
+
+/* A / B / C / D 四座教学楼：每座 4 个一楼入口（东/西/南/北）分别接入
+   距离最近的 4 个路口，Dijkstra 自动挑选总代价最小的门 —— 无 if-else 特判。 */
+void buildTeaching() {
+    static const char* DIR_CODE[4] = { "E", "W", "S", "N" };
+    static const char* DIR_NAME[4] = { "东门", "西门", "南门", "北门" };
+    static const double OFF[4][2] = { {3,0}, {-3,0}, {0,3}, {0,-3} };
+    static const double ENT_HALL_W[4] = { 16, 18, 14, 20 };
+    char a[CODE_LEN], b[CODE_LEN], na[NAME_LEN], nb[NAME_LEN];
+
+    for (int k = 0; k < TEACH_N; ++k) {
+        char X = BLD[k];
+        char hall[CODE_LEN]; snprintf(hall, CODE_LEN, "%c-H", X);
+        int hv = findVex(hall);
+        double bx = G.vexs[hv].x, by = G.vexs[hv].y;   // 按编码取坐标，不依赖 PLACES 顺序
+
+        /* 选出离本楼最近的 4 个路口（简单选择，n=10） */
+        int cand[4]; bool used[ROAD_N] = { false };
+        for (int e = 0; e < 4; ++e) {
+            int pick = 0; double bd = 1e18;
+            for (int r = 0; r < ROAD_N; ++r) {
+                if (used[r]) continue;
+                double dx = bx - ROADS[r].x, dy = by - ROADS[r].y;
+                double d = dx * dx + dy * dy;
+                if (d < bd) { bd = d; pick = r; }
+            }
+            cand[e] = pick; used[pick] = true;
+        }
+        snprintf(a, CODE_LEN, "%c-H", X);
+        for (int e = 0; e < 4; ++e) {
+            snprintf(b, CODE_LEN, "%c-%s", X, DIR_CODE[e]);
+            snprintf(nb, NAME_LEN, "%c教学楼%s", X, DIR_NAME[e]);
+            addVex(b, nb, K_ENTRANCE, bx + OFF[e][0], by + OFF[e][1], false);
+            addEdge(b, ROADS[cand[e]].code, roadWeight(b, ROADS[cand[e]].code, LINK_K));
+            addEdge(b, a, ENT_HALL_W[e]);                  // 入口 -> 门厅
+        }
+        /* 门厅同时连一楼电梯口与一楼走廊（一楼教室可直达，不必乘梯）。
+           addEdge 要求端点已存在，故先登记这两个一楼顶点；
+           下面的楼层循环 f=1 时 addVex 幂等返回，名字保持一致。 */
+        snprintf(b, CODE_LEN, "%c-1-E", X); snprintf(nb, NAME_LEN, "%c教学楼电梯口1F", X);
+        addVex(b, nb, K_ELEVATOR, bx, by, false, 1);
+        snprintf(b, CODE_LEN, "%c-1-C", X); snprintf(nb, NAME_LEN, "%c教学楼1层走廊", X);
+        addVex(b, nb, K_CORRIDOR, bx, by, false, 1);
+        snprintf(a, CODE_LEN, "%c-H", X);
+        snprintf(b, CODE_LEN, "%c-1-E", X); addEdge(a, b, 10.0);
+        snprintf(b, CODE_LEN, "%c-1-C", X); addEdge(a, b, 14.0);
+
+        for (int f = 1; f <= TCH_F; ++f) {
+            snprintf(a, CODE_LEN, "%c-%d-E", X, f);
+            snprintf(na, NAME_LEN, "%c教学楼电梯口%dF", X, f);
+            addVex(a, na, K_ELEVATOR, bx, by, false, f);
+            snprintf(b, CODE_LEN, "%c-%d-C", X, f);
+            snprintf(nb, NAME_LEN, "%c教学楼%d层走廊", X, f);
+            addVex(b, nb, K_CORRIDOR, bx, by, false, f);
+            addEdge(a, b, 8.0);
+            for (int r = 1; r <= TCH_R; ++r) {
+                char c[CODE_LEN], nc[NAME_LEN];
+                snprintf(c, CODE_LEN, "%c-%d-R%02d", X, f, r);
+                snprintf(nc, NAME_LEN, "%c教学楼%d层%02d教室", X, f, r);
+                addVex(c, nc, K_ROOM, bx, by, false, f);
+                addEdge(b, c, 12.0 + 4.0 * (r - 1));
+            }
+            if (f > 1) {
+                snprintf(a, CODE_LEN, "%c-%d-E", X, f);
+                snprintf(b, CODE_LEN, "%c-%d-E", X, f - 1);
+                addEdge(a, b, W_ELEV_FLOOR);               // 上行电梯层间边
+            }
+        }
+    }
+}
+
+void buildCampus() {
+    buildOutdoor();
+    buildDorm();
+    buildTeaching();
+}
+
+/* --------------------- 五、文件扩展：节点与道路 --------------------- */
+/* map_data.txt 格式（# 开头为注释）：
+ *   NODE <编码> <中文名> <x> <y>            新增一个可选地点
+ *   EDGE <编码A> <编码B> <权值米>          新增或覆盖一条道路/连廊
+ *   <编码A> <编码B> <权值米>               兼容 v1.0 的三列旧格式
+ * 例：
+ *   NODE GYM 体育馆 64 52
+ *   EDGE GYM P6 90
+ *   P0 P3 210
+ */
+void loadMapFile(const char* file) {
+    ifstream fin(file);
+    if (!fin) { cout << "  (未找到 " << file << "，使用内置默认校园图)\n"; return; }
+    string tok, sa, sb;  double w, x, y;
+    int nNode = 0, nEdge = 0;
+    while (fin >> tok) {
+        if (tok[0] == '#') { getline(fin, sa); continue; }
+        if (tok == "NODE") {
+            if (!(fin >> sa >> sb >> x >> y)) break;
+            string rest, tag;
+            getline(fin, rest);                 // 吃掉本行剩余字段，兼容 --export 的 NODE 行
+            size_t p = rest.find_first_not_of(" \t");
+            if (p != string::npos) {
+                size_t q = rest.find_first_of(" \t", p);
+                tag = rest.substr(p, q == string::npos ? string::npos : q - p);
+            }
+            if (addVex(sa.c_str(), sb.c_str(), K_POI, x, y, true, 0,
+                       tag.c_str()) >= 0) ++nNode;
+        } else if (tok == "EDGE") {
+            if (!(fin >> sa >> sb >> w)) break;
+            if (w >= 0 && addEdge(sa.c_str(), sb.c_str(), w, true)) ++nEdge;
+        } else {
+            sa = tok;
+            if (!(fin >> sb >> w)) break;
+            if (w >= 0 && addEdge(sa.c_str(), sb.c_str(), w, true)) ++nEdge;
+        }
+    }
+    cout << "  (已从 " << file << " 扩展 " << nNode << " 个地点 / " << nEdge << " 条道路)\n";
+}
+
+/* 把当前路网导出为可再次读入的文件，便于保存扩展结果（课程设计文件操作要求）。 */
+/* 把当前路网导出为可再次读入的文件（课程设计文件操作要求）。
+   新增 NODE 行携带坐标 / 图上编号 / 类别 / 可选标志，
+   使 gen_map.py 生成的 HTML 页面与本程序共用同一份节点与路线数据，不再双份硬编码。
+   名称中的空格临时替换为 '_'（如「校园路口 P0」），保证按空格分列可解析。 */
+void saveMapFile(const char* file) {
+    ofstream fout(file);
+    if (!fout) { cout << "  [错误] 无法写入 " << file << "\n"; return; }
+    fout << "# 河海大学常州新校区 校园导航系统 · 路网数据\n";
+    fout << "# NODE <编码> <名称> <x> <y> <图上编号> <类别> <可选>\n";
+    fout << "# EDGE <编码A> <编码B> <权值米>\n";
+    fout << fixed << setprecision(1);
+    for (int u = 0; u < G.vexnum; ++u) {
+        string nm = G.vexs[u].name;
+        for (size_t i = 0; i < nm.size(); ++i) if (nm[i] == ' ') nm[i] = '_';
+        fout << "NODE " << G.vexs[u].code << " " << nm << " "
+             << G.vexs[u].x << " " << G.vexs[u].y << " "
+             << (G.vexs[u].mapNo[0] ? G.vexs[u].mapNo : "-") << " "
+             << G.vexs[u].kind << " " << (G.vexs[u].selectable ? 1 : 0) << "\n";
+    }
+    for (int u = 0; u < G.vexnum; ++u)
+        for (int e = G.head[u]; e != -1; e = G.edges[e].next)
+            if (u < G.edges[e].to)
+                fout << "EDGE " << G.vexs[u].code << " " << G.vexs[G.edges[e].to].code
+                     << " " << G.edges[e].w << "\n";
+    cout << "  (已导出 " << G.vexnum << " 个顶点 / " << G.edgenum << " 条边到 " << file << ")\n";
+}
+
+/* ---------------------- 六、核心算法：Dijkstra ---------------------- */
+/* 正确性依据（非负权）：每轮取未确定集合中 dist 最小的 u。若存在更短路 P 到 u，
+   设 v 是 P 上第一个未确定顶点，则 dist[v] <= len(P) < dist[u]，与 u 最小矛盾。
+   故 dist[u] 已定型；对其出边松弛保持「dist 为已确定集合可达的最短上界」不变式。 */
+
+/* 版本 A：教材标准版，选最小 O(n) 扫全体 -> O(n^2 + m)，用于教学对照。 */
+void dijkstraBasic(int s, double dist[], int pre[]) {
+    static bool done[MAXV];
+    for (int i = 0; i < G.vexnum; ++i) { dist[i] = INF; pre[i] = -1; done[i] = false; }
+    dist[s] = 0.0;
+    for (int k = 0; k < G.vexnum; ++k) {
+        int u = -1; double best = INF;
+        for (int i = 0; i < G.vexnum; ++i)
+            if (!done[i] && dist[i] < best) { best = dist[i]; u = i; }
+        if (u < 0) break;                                  // 剩余顶点均不可达
+        done[u] = true;
+        for (int e = G.head[u]; e != -1; e = G.edges[e].next) {
+            int v = G.edges[e].to; double w = G.edges[e].w;
+            if (!done[v] && dist[v] > best + w + EPS) { dist[v] = best + w; pre[v] = u; }
+        }
+    }
+}
+
+/* 版本 B：邻接表 + 手写最小堆（惰性删除）。
+   复杂度 O((n + m) log m)，空间 O(n + m) —— v1.0 邻接矩阵下堆优化并不能
+   降低 O(n^2) 扫描，改用邻接表后优化才真正生效。 */
+void dijkstraHeap(int s, double dist[], int pre[]) {
+    static bool done[MAXV];
+    for (int i = 0; i < G.vexnum; ++i) { dist[i] = INF; pre[i] = -1; done[i] = false; }
+    dist[s] = 0.0;
+    MinHeap hp;
+    hp.push(0.0, s);
+    while (!hp.empty()) {
+        double d; int u;
+        hp.pop(d, u);
+        if (done[u]) continue;                             // 过期记录
+        if (d > dist[u] + EPS) continue;                   // 双保险：非当前最优值
+        done[u] = true;
+        for (int e = G.head[u]; e != -1; e = G.edges[e].next) {
+            int v = G.edges[e].to; double w = G.edges[e].w;
+            if (!done[v] && dist[v] > d + w + EPS) {
+                dist[v] = d + w; pre[v] = u; hp.push(dist[v], v);
+            }
+        }
+    }
+}
+
+/* 由 pre[] 回溯 s -> t 的顶点序列，返回长度；不可达返回 0。 */
+int getPath(int s, int t, const int pre[], int path[]) {
+    int len = 0, cur = t;
+    if (s < 0 || t < 0 || (s != t && pre[t] < 0)) return 0;
+    while (cur >= 0 && len < MAXV) {
+        path[len++] = cur;
+        if (cur == s) break;
+        cur = pre[cur];
+    }
+    if (len == 0 || path[len - 1] != s) return 0;
+    for (int i = 0; i < len / 2; ++i) {
+        int tmp = path[i]; path[i] = path[len - 1 - i]; path[len - 1 - i] = tmp;
+    }
+    return len;
+}
+
+/* ------------------- 七、输出：语义分段与界面 ------------------- */
+/* 分段标签完全由顶点类别驱动，新增节点无需修改本函数。 */
+const char* stageName(int u, int v) {
+    const Vertex& A = G.vexs[u]; const Vertex& B = G.vexs[v];
+    if (A.kind == K_ELEVATOR && B.kind == K_ELEVATOR && A.floor != B.floor)
+        return B.floor > A.floor ? "乘电梯上行" : "乘电梯下行";
+    if (A.kind == K_STAIR && B.kind == K_STAIR && A.floor != B.floor)
+        return B.floor > A.floor ? "走楼梯上行" : "走楼梯下行";
+    if (A.kind == K_ROAD || B.kind == K_ROAD) {
+        if (A.kind == K_POI || B.kind == K_POI || A.kind == K_GATE || B.kind == K_GATE ||
+            A.kind == K_ENTRANCE || B.kind == K_ENTRANCE) return "室外步道 <-> 建筑入口";
+        return "校园室外道路";
+    }
+    if (B.kind == K_ROOM)     return "楼内走廊 -> 房间/教室";
+    if (B.kind == K_HALL)     return "入口 -> 一楼门厅";
+    if (B.kind == K_ENTRANCE) return "选定教学楼入口";
+    if (B.kind == K_GATE)     return "出楼栋大门";
+    if (B.kind == K_ELEVATOR) return "走廊 -> 电梯口";
+    if (B.kind == K_STAIR)    return "走廊 -> 楼梯口";
+    if (B.kind == K_CORRIDOR) return "楼内水平通行";
+    return "楼内通行";
+}
+
+/* UTF-8 显示宽度：中文按 2 列计，保证表格在终端里对齐。 */
+int dispWidth(const char* s) {
+    int w = 0; const unsigned char* p = (const unsigned char*)s;
+    while (*p) {
+        if (*p >= 0xE0) { w += 2; p += 3; }
+        else if (*p >= 0x80) { w += 2; p += 2; }
+        else { ++w; ++p; }
+    }
+    return w;
+}
+void printPad(const char* s, int width) {
+    cout << s;
+    int w = dispWidth(s);
+    for (int i = w; i < width; ++i) cout << ' ';
+}
+const char* hr(int n) {
+    static char buf[256];
+    n = n > 250 ? 250 : n;
+    for (int i = 0; i < n; ++i) buf[i] = '-';
+    buf[n] = '\0';
+    return buf;
+}
+
+/* 地点一览：编号即输入编号，新增 NODE 后自动追加，无需改菜单。 */
+int placeCount() {
+    int c = 0;
+    for (int i = 0; i < G.vexnum; ++i) if (G.vexs[i].selectable) ++c;
+    return c;
+}
+int placeNoToVex(int no) {
+    int c = 0;
+    for (int i = 0; i < G.vexnum; ++i)
+        if (G.vexs[i].selectable && ++c == no) return i;
+    return -1;
+}
+void showPlaces() {
+    cout << "\n  +-----+----------+------------------------+------------------+\n"
+         << "  | 编号| 图上编号 | 地点                   | 类型             |\n"
+         << "  +-----+----------+------------------------+------------------+\n";
+    int c = 0;
+    for (int i = 0; i < G.vexnum; ++i) {
+        if (!G.vexs[i].selectable) continue;
+        ++c;
+        const char* tp = "校园地点";
+        if (G.vexs[i].kind == K_GATE) tp = "宿舍区";
+        else if (G.vexs[i].kind == K_HALL) tp = "教学区";
+        cout << "  | " << setw(3) << c << " | ";
+        printPad(G.vexs[i].mapNo[0] ? G.vexs[i].mapNo : "-", 8);
+        cout << " | "; printPad(G.vexs[i].name, 22);
+        cout << " | "; printPad(tp, 16); cout << " |\n";
+    }
+    cout << "  +-----+----------+------------------------+------------------+\n"
+         << "  共 " << c << " 个可选地点；可输入序号(1~N)、图上编号(如 01 / 38 / 42)、\n"
+         << "  中文名称或内部编码。图上编号与校方《楼栋信息一览表》一致。\n";
+}
+
+/* ASCII 校园示意拓扑图：道路 '.'、路口 'o'、地点 [编号]、最短路径 '*'。
+   纯字符自绘，不引用任何地图服务 / 瓦片 / 经纬度。 */
+void drawMap(const int* path = NULL, int plen = 0) {
+    const int W = 66, H = 21;
+    static char cv[24][70];
+    for (int r = 0; r < H; ++r) {
+        for (int c = 0; c < W; ++c) cv[r][c] = ' ';
+        cv[r][W] = '\0';
+    }
+    for (int c = 0; c < W; ++c) { cv[0][c] = '-'; cv[H - 1][c] = '-'; }
+    for (int r = 0; r < H; ++r) { cv[r][0] = '|'; cv[r][W - 1] = '|'; }
+    cv[0][0] = cv[0][W - 1] = cv[H - 1][0] = cv[H - 1][W - 1] = '+';
+    /* 校区四至：西侧校河(~)；四门用 ASCII 标记，避免中文宽度破坏字符网格 */
+    for (int r = 2; r < H - 2; ++r) cv[r][1] = '~';
+    int mid = W / 2;
+    const char* gN = "=N3="; const char* gS = "=S1=";
+    for (size_t k = 0; gN[k]; ++k) cv[0][mid - 2 + (int)k] = gN[k];
+    for (size_t k = 0; gS[k]; ++k) cv[H - 1][mid - 2 + (int)k] = gS[k];
+    cv[H / 2][W - 3] = 'E'; cv[H / 2][W - 2] = '2';
+    cv[H / 2][2] = 'W';
+    auto PX = [W](double x) -> int { return 3 + (int)(x / MAP_X * (W - 8)); };
+    auto PY = [H](double y) -> int { return 2 + (int)(y / MAP_Y * (H - 5)); };
+
+    /* 画道路（细点线） */
+    for (int i = 0; i < LINK_N; ++i) {
+        int u = findVex(ROAD_LINKS[i][0]), v = findVex(ROAD_LINKS[i][1]);
+        if (u < 0 || v < 0) continue;
+        double x1 = G.vexs[u].x, y1 = G.vexs[u].y, x2 = G.vexs[v].x, y2 = G.vexs[v].y;
+        for (int t = 0; t <= 60; ++t) {
+            int px = PX(x1 + (x2 - x1) * t / 60.0), py = PY(y1 + (y2 - y1) * t / 60.0);
+            if (py > 0 && py < H - 1 && px > 0 && px < W - 1 && cv[py][px] == ' ') cv[py][px] = '.';
+        }
+    }
+    for (int i = 0; i < PLINK_N; ++i) {
+        int u = findVex(PLACE_LINKS[i][0]), v = findVex(PLACE_LINKS[i][1]);
+        if (u < 0 || v < 0) continue;
+        double x1 = G.vexs[u].x, y1 = G.vexs[u].y, x2 = G.vexs[v].x, y2 = G.vexs[v].y;
+        for (int t = 0; t <= 40; ++t) {
+            int px = PX(x1 + (x2 - x1) * t / 40.0), py = PY(y1 + (y2 - y1) * t / 40.0);
+            if (py > 0 && py < H - 1 && px > 0 && px < W - 1 && cv[py][px] == ' ') cv[py][px] = '.';
+        }
+    }
+    /* 画高亮最短路径 */
+    if (path && plen > 1) {
+        for (int i = 0; i + 1 < plen; ++i) {
+            double x1 = G.vexs[path[i]].x, y1 = G.vexs[path[i]].y;
+            double x2 = G.vexs[path[i + 1]].x, y2 = G.vexs[path[i + 1]].y;
+            for (int t = 0; t <= 60; ++t) {
+                int px = PX(x1 + (x2 - x1) * t / 60.0), py = PY(y1 + (y2 - y1) * t / 60.0);
+                if (py > 0 && py < H - 1 && px > 0 && px < W - 1 && cv[py][px] != '|') cv[py][px] = '*';
+            }
+        }
+    }
+    /* 画路口 */
+    for (int i = 0; i < ROAD_N; ++i) {
+        int px = PX(ROADS[i].x), py = PY(ROADS[i].y);
+        if (py > 0 && py < H - 1 && px > 0 && px < W - 1) cv[py][px] = 'o';
+    }
+    /* 画地点标签 [编号] */
+    int c = 0;
+    for (int i = 0; i < G.vexnum; ++i) {
+        if (!G.vexs[i].selectable) continue;
+        ++c;
+        char lab[10]; snprintf(lab, sizeof(lab), "[%d]", c);
+        int px = PX(G.vexs[i].x), py = PY(G.vexs[i].y);
+        for (size_t k = 0; lab[k]; ++k)
+            if (py > 0 && py < H - 1 && px + (int)k > 0 && px + (int)k < W - 1)
+                cv[py][px + k] = lab[k];
+    }
+    cout << "\n  河海大学常州新校区 · 校园导航示意图（拓扑示意，非地理底图）\n"
+         << "  四至: 上 北门(3号门) / 下 南门(1号门) / 右 东门(2号门) / 左 西门·校河\n";
+    for (int r = 0; r < H; ++r) cout << "  " << cv[r] << "\n";
+    cout << "  图例:  . 室外步道    o 路口    ~ 西侧水系    [n] 地点序号    * 本次最短路径\n"
+         << "         =N3= 北门(3号门)   =S1= 南门(1号门)   E2 东门(2号门)   W 西门\n"
+         << "         地点序号与图上编号的对照见「地点一览」\n";
+}
+
+void printPathDetail(int s, int t, const int pre[], const double dist[]) {
+    int path[MAXV], len = getPath(s, t, pre, path);
+    if (len == 0) { cout << "  [提示] 两点之间暂无可达路径。\n"; return; }
+
+    cout << fixed << setprecision(1);
+    cout << "\n  +--------------------------------------------------------------------+\n"
+         << "  | 起点: "; printPad(G.vexs[s].name, 30);
+    cout << " 终点: "; printPad(G.vexs[t].name, 24); cout << "|\n"
+         << "  +--------------------------------------------------------------------+\n";
+    cout << "  最短等效距离 : " << setw(8) << dist[t] << " m\n"
+         << "  预计步行耗时 : 约 " << int(dist[t] / WALK_SPD / 60) << " 分 "
+         << int(dist[t] / WALK_SPD) % 60 << " 秒（按 1.3 m/s 折算）\n"
+         << "  途经顶点数   : " << len << " 个，共 " << len - 1 << " 段\n\n";
+
+    cout << "  分段路线（方向由上至下）:\n"
+         << "  +-----+------------------------------------+------------------------+--------+\n"
+         << "  | 段号| 起点 -> 终点                       | 语义                   | 距离   |\n"
+         << "  +-----+------------------------------------+------------------------+--------+\n";
+    double acc = 0; int elevSeg = 0;
+    for (int i = 0; i + 1 < len; ++i) {
+        int u = path[i], v = path[i + 1];
+        double w = edgeWeight(u, v);  acc += w;
+        const char* tag = stageName(u, v);
+        if (strstr(tag, "电梯") != NULL) ++elevSeg;
+        char seg[80];
+        snprintf(seg, sizeof(seg), "%s->%s", G.vexs[u].name, G.vexs[v].name);
+        cout << "  | " << setw(3) << i + 1 << " | "; printPad(seg, 34);
+        cout << " | "; printPad(tag, 22);
+        cout << " | " << setw(6) << w << " |\n";
+    }
+    cout << "  +-----+------------------------------------+------------------------+--------+\n";
+    cout << "  累计校验: " << acc << " m ；电梯段 " << elevSeg << " 段；"
+         << (fabs(acc - dist[t]) > 1e-6 ? "[警告] 累加与最短距离不一致！" : "累加与最短距离一致 OK") << "\n";
+    cout << "\n  完整顶点序列（内部编码，便于核对图结构）:\n  ";
+    for (int i = 0; i < len; ++i) cout << G.vexs[path[i]].code << (i + 1 < len ? " -> " : "\n");
+    drawMap(path, len);
+}
+
+/* --------------------------- 八、输入解析 --------------------------- */
+/* 统一解析：编号 / 中文名（含子串）/ 内部编码 / 宿舍号 / 教室号。
+   v1.0 只能解析「宿舍号」与「A/B/C 教室号」，且不含 D 楼。 */
+/* 统一解析：序号 / 图上编号 / 中文名（含子串）/ 内部编码 / 宿舍号 / 教室号。
+   v2.1 修正：导览图编号 01 是图书馆，而序号 1 是 38号宿舍楼——
+   带前导零或超出序号范围的纯数字一律按「图上编号」解析，避免两者混淆。 */
+int parsePlace(const string& in) {
+    if (in.empty()) return -1;
+    bool allDigits = true;
+    for (size_t i = 0; i < in.size(); ++i)
+        if (!isdigit((unsigned char)in[i])) { allDigits = false; break; }
+    if (allDigits) {
+        int no = -1;
+        sscanf(in.c_str(), "%d", &no);
+        bool guideNo = (in.size() > 1 && in[0] == '0') || no > placeCount();
+        if (!guideNo && no >= 1 && no <= placeCount()) return placeNoToVex(no);
+        for (int i = 0; i < G.vexnum; ++i)             // 图上编号（原样，如 01）
+            if (G.vexs[i].selectable && G.vexs[i].mapNo[0] &&
+                strcmp(G.vexs[i].mapNo, in.c_str()) == 0) return i;
+        if (no > 0) {                                   // 也允许省略前导零，如 38 / 42 / 54
+            char buf[12]; snprintf(buf, sizeof(buf), "%d", no);
+            for (int i = 0; i < G.vexnum; ++i)
+                if (G.vexs[i].selectable && G.vexs[i].mapNo[0] &&
+                    strcmp(G.vexs[i].mapNo, buf) == 0) return i;
+        }
+        return -1;
+    }
+    int v = findVex(in.c_str());                        // 内部编码精确匹配
+    if (v >= 0) return v;
+    for (int i = 0; i < G.vexnum; ++i)                 // 图上编号（02A / 36-41 等）
+        if (G.vexs[i].selectable && G.vexs[i].mapNo[0] &&
+            strcmp(G.vexs[i].mapNo, in.c_str()) == 0) return i;
+    for (int i = 0; i < G.vexnum; ++i)                 // 中文名精确 / 子串匹配
+        if (G.vexs[i].selectable && strstr(G.vexs[i].name, in.c_str()) != NULL) return i;
+
+    char buf[CODE_LEN]; int f = 0, r = 0; char x = 0;
+    if (sscanf(in.c_str(), "D38-%d-%d", &f, &r) == 2 ||
+        sscanf(in.c_str(), "%d-%d", &f, &r) == 2) {   // 宿舍号 5-03 / D38-5-03
+        if (f >= 1 && f <= DORM_F && r >= 1 && r <= DORM_R) {
+            snprintf(buf, CODE_LEN, "D38-%d-R%02d", f, r); return findVex(buf);
+        }
+    }
+    if (sscanf(in.c_str(), "%c-%d-%d", &x, &f, &r) == 3) {  // 教室号 D-3-02
+        x = (char)toupper(x);
+        bool ok = false;
+        for (int k = 0; k < TEACH_N; ++k) if (x == BLD[k]) ok = true;
+        if (ok && f >= 1 && f <= TCH_F && r >= 1 && r <= TCH_R) {
+            snprintf(buf, CODE_LEN, "%c-%d-R%02d", x, f, r); return findVex(buf);
+        }
+    }
+    return -1;
+}
+
+string prompt(const string& msg) {
+    cout << "  " << msg;
+    string s;
+    if (!getline(cin, s)) return string();
+    while (!s.empty() && (s[0] == ' ' || s[0] == '\t')) s.erase(0, 1);
+    while (!s.empty() && (s[s.size() - 1] == ' ' || s[s.size() - 1] == '\t')) s.erase(s.size() - 1);
+    return s;
+}
+
+/* --------------------------- 九、功能模块 --------------------------- */
+/* 模块 1：地点 -> 地点（师生最常用的通用查询，v1.0 完全缺失）。 */
+void queryPlaceToPlace() {
+    showPlaces();
+    string a = prompt("请输入起点（序号 / 图上编号 / 名称，如 01 或 图书馆）: ");
+    if (a.empty()) return;
+    string b = prompt("请输入终点（序号 / 图上编号 / 名称，如 42 或 2食堂）: ");
+    if (b.empty()) return;
+    int s = parsePlace(a), t = parsePlace(b);
+    if (s < 0 || t < 0) { cout << "  [错误] 起点或终点无法识别，请对照上表重新输入。\n"; return; }
+    static double dist[MAXV]; static int pre[MAXV];
+    dijkstraHeap(s, dist, pre);
+    if (dist[t] >= INF / 2) { cout << "  [提示] 两点之间暂无可达路径。\n"; return; }
+    printPathDetail(s, t, pre, dist);
+}
+
+/* 模块 2：精确到「宿舍房间 / 教学楼教室」的查询（保留 v1.0 核心场景）。 */
+void queryRoomToClass() {
+    cout << "  宿舍号示例: 5-03 / D38-5-03 / 38号宿舍楼    教室号示例: D-3-02 / A-1-01\n";
+    string a = prompt("请输入起点: ");
+    string b = prompt("请输入终点: ");
+    int s = parsePlace(a), t = parsePlace(b);
+    if (s < 0 || t < 0) { cout << "  [错误] 编号非法或不存在。\n"; return; }
+    static double dist[MAXV]; static int pre[MAXV];
+    dijkstraHeap(s, dist, pre);
+    if (dist[t] >= INF / 2) { cout << "  [提示] 目标不可达。\n"; return; }
+    printPathDetail(s, t, pre, dist);
+}
+
+/* 模块 3：一次 Dijkstra 批量给出到 A/B/C/D 四座楼 16 个入口的距离，
+   并标出每座楼的最近入口（体现「一次求解、多目标复用」）。 */
+void queryAllEntrances() {
+    string a = prompt("请输入起点（编号 / 宿舍号 / 名称）: ");
+    int s = parsePlace(a);
+    if (s < 0) { cout << "  [错误] 起点无法识别。\n"; return; }
+    static double dist[MAXV]; static int pre[MAXV];
+    dijkstraHeap(s, dist, pre);
+    static const char* DIR[4] = { "东门", "西门", "南门", "北门" };
+    static const char* DC[4] = { "E", "W", "S", "N" };
+    cout << fixed << setprecision(1);
+    cout << "\n  从「" << G.vexs[s].name << "」到各教学楼一楼入口的最短等效距离:\n"
+         << "  +------+--------+--------+--------+--------+------------------+\n"
+         << "  | 楼栋 | 东门   | 西门   | 南门   | 北门   | 自动选中最近入口 |\n"
+         << "  +------+--------+--------+--------+--------+------------------+\n";
+    for (int k = 0; k < TEACH_N; ++k) {
+        char X = BLD[k];
+        cout << "  |  " << X << "   |";
+        int best = 0; double bd = INF;
+        for (int e = 0; e < 4; ++e) {
+            char code[CODE_LEN]; snprintf(code, CODE_LEN, "%c-%s", X, DC[e]);
+            int v = findVex(code);
+            double d = (v >= 0 ? dist[v] : INF);
+            if (v >= 0 && d < bd) { bd = d; best = e; }
+            cout << " " << setw(6) << (d >= INF / 2 ? -1.0 : d) << " |";
+        }
+        char sel[40]; snprintf(sel, sizeof(sel), "%s %.1f m", DIR[best], bd);
+        cout << " "; printPad(sel, 16); cout << " |\n";
+    }
+    cout << "  +------+--------+--------+--------+--------+------------------+\n"
+         << "  说明: 入口是普通顶点，Dijkstra 自动选择总代价最小者，代码中无分支特判。\n";
+}
+
+/* 模块 4：朴素版 vs 堆优化版全源对拍 + 计时（课程设计对比实验）。 */
+void compareTwoVersions() {
+    string a = prompt("请输入起点（直接回车则用 38号宿舍楼）: ");
+    int s = a.empty() ? findVex("D38-GATE") : parsePlace(a);
+    if (s < 0) { cout << "  [错误] 起点无法识别。\n"; return; }
+    static double d1[MAXV], d2[MAXV]; static int p1[MAXV], p2[MAXV];
+    const int REP = 200;
+    clock_t t0 = clock();
+    for (int i = 0; i < REP; ++i) dijkstraBasic(s, d1, p1);
+    clock_t t1 = clock();
+    for (int i = 0; i < REP; ++i) dijkstraHeap(s, d2, p2);
+    clock_t t2 = clock();
+    double maxDiff = 0; int bad = 0;
+    for (int i = 0; i < G.vexnum; ++i) {
+        double diff = fabs(d1[i] - d2[i]);
+        if (diff > maxDiff) maxDiff = diff;
+        if (diff > 1e-6) ++bad;
+    }
+    double msB = double(t1 - t0) / CLOCKS_PER_SEC * 1000;
+    double msH = double(t2 - t1) / CLOCKS_PER_SEC * 1000;
+    cout << fixed << setprecision(3);
+    cout << "\n  图规模: n = " << G.vexnum << " 个顶点, m = " << G.edgenum << " 条无向边\n"
+         << "  朴素 Dijkstra  O(n^2 + m)      总 " << msB << " ms / " << REP << " 次 = "
+         << setprecision(4) << msB / REP << " ms/次\n"
+         << "  堆优化 Dijkstra O((n+m)log m)  总 " << setprecision(3) << msH << " ms / " << REP << " 次 = "
+         << setprecision(4) << msH / REP << " ms/次\n"
+         << "  结果不一致顶点数: " << bad << "   最大距离差: " << maxDiff << "\n"
+         << "  结论: " << (bad == 0 ? "两版结果完全一致 OK" : "[警告] 两版结果不一致，请检查！") << "\n"
+         << "  说明: 稀疏图 + 邻接表下，堆版只需遍历真实出边，复杂度优于朴素版；\n"
+         << "        计时受机器与编译器影响，仅作同环境相对比较，不代表生产性能。\n";
+}
+
+/* 模块 5：查看图规模与内部顶点（便于答辩讲解建模）。 */
+void showGraphInfo() {
+    int cnt[9] = { 0 };
+    for (int i = 0; i < G.vexnum; ++i) ++cnt[G.vexs[i].kind];
+    cout << "\n  顶点总数 " << G.vexnum << "，无向边 " << G.edgenum
+         << "，邻接表表项 " << G.ecnt << "（稀疏度 "
+         << fixed << setprecision(2) << 100.0 * G.edgenum / (G.vexnum * (G.vexnum - 1) / 2.0) << "%）\n"
+         << "  可选地点 " << cnt[K_POI] + cnt[K_GATE] + cnt[K_HALL]
+         << " / 路口 " << cnt[K_ROAD] << " / 入口 " << cnt[K_ENTRANCE]
+         << " / 门厅 " << cnt[K_HALL] << " / 走廊 " << cnt[K_CORRIDOR]
+         << " / 房间教室 " << cnt[K_ROOM] << " / 电梯口 " << cnt[K_ELEVATOR]
+         << " / 楼梯口 " << cnt[K_STAIR] << "\n"
+         << "  存储: 邻接表 O(n+m)；哈希索引均摊 O(1) 查找；最小堆动态扩容。\n";
+    drawMap();
+}
+
+/* --------------------------- 十、内置正确性自检 --------------------------- */
+int selfTest() {
+    cout << "===== 内置正确性自检 (--selftest) =====\n";
+    int fail = 0; long long checks = 0;
+    static double d1[MAXV], d2[MAXV]; static int p1[MAXV], p2[MAXV], path[MAXV];
+
+    /* 1) 所有权非负，且邻接表双向对称 */
+    for (int u = 0; u < G.vexnum; ++u)
+        for (int e = G.head[u]; e != -1; e = G.edges[e].next) {
+            ++checks;
+            if (G.edges[e].w < 0) { ++fail; cout << "  [FAIL] 负权边\n"; }
+            if (fabs(edgeWeight(G.edges[e].to, u) - G.edges[e].w) > 1e-9) {
+                ++fail; cout << "  [FAIL] 无向边不对称\n";
+            }
+        }
+
+    /* 2) 全源两版 Dijkstra 对拍 + 松弛不等式 + 路径回溯一致性 */
+    for (int s = 0; s < G.vexnum; ++s) {
+        dijkstraBasic(s, d1, p1);
+        dijkstraHeap(s, d2, p2);
+        for (int i = 0; i < G.vexnum; ++i) {
+            ++checks;
+            if (fabs(d1[i] - d2[i]) > 1e-6) {
+                if (fail < 5) cout << "  [FAIL] 源 " << G.vexs[s].code << " 到 "
+                                   << G.vexs[i].code << " 两版不一致\n";
+                ++fail;
+            }
+        }
+        ++checks;
+        if (d1[s] != 0.0) { ++fail; cout << "  [FAIL] 起点到自身距离非 0\n"; }
+        for (int u = 0; u < G.vexnum; ++u)
+            for (int e = G.head[u]; e != -1; e = G.edges[e].next) {
+                int v = G.edges[e].to; ++checks;
+                if (d1[u] < INF / 2 && d1[v] > d1[u] + G.edges[e].w + 1e-6) {
+                    if (fail < 5) cout << "  [FAIL] 松弛不等式被破坏\n";
+                    ++fail;
+                }
+            }
+        /* 抽 3 个终点验证「分段累加 == dist」 */
+        for (int k = 0; k < 3; ++k) {
+            int t = (s + k * (G.vexnum / 3) + 1) % G.vexnum;
+            if (d1[t] >= INF / 2) continue;
+            int len = getPath(s, t, p2, path);
+            ++checks;
+            if (len == 0) { ++fail; cout << "  [FAIL] 路径回溯失败\n"; continue; }
+            double acc = 0;
+            for (int i = 0; i + 1 < len; ++i) acc += edgeWeight(path[i], path[i + 1]);
+            if (fabs(acc - d2[t]) > 1e-6) {
+                ++fail; cout << "  [FAIL] 分段累加 != 最短距离\n";
+            }
+        }
+    }
+
+    /* 3) 不可达边界：临时加入孤立顶点 */
+    int iso = addVex("__ISOLATED__", "自检孤立点", K_POI, 99, 59, false);
+    if (iso >= 0) {
+        dijkstraHeap(findVex("D38-GATE"), d2, p2);
+        ++checks;
+        if (d2[iso] < INF / 2) { ++fail; cout << "  [FAIL] 孤立点被判为可达\n"; }
+        int len = getPath(findVex("D38-GATE"), iso, p2, path);
+        ++checks;
+        if (len != 0) { ++fail; cout << "  [FAIL] 不可达点仍回溯出路径\n"; }
+    }
+
+    /* 4) 打印一条可人工核对的样例路线 */
+    int s = findVex("D38-GATE"), t = findVex("LIB");
+    dijkstraHeap(s, d2, p2);
+    int len = getPath(s, t, p2, path);
+    cout << fixed << setprecision(1);
+    cout << "\n  样例: 38号宿舍楼 -> 图书馆 = " << d2[t] << " m，途经 " << len << " 个顶点\n  路径: ";
+    for (int i = 0; i < len; ++i) cout << G.vexs[path[i]].code << (i + 1 < len ? " -> " : "\n");
+
+    cout << "\n  检查项 " << checks << " 条，失败 " << fail << " 条 -> "
+         << (fail == 0 ? "ALL PASS" : "FAILED") << "\n";
+    cout << "===== 自检结束 =====\n";
+    return fail == 0 ? 0 : 1;
+}
+
+/* --------------------------- 十一、主流程 --------------------------- */
+void setupConsole() {
+#ifdef _WIN32
+    SetConsoleOutputCP(65001);        // 源码 UTF-8，控制台同步为 UTF-8 (CP_UTF8)
+    SetConsoleCP(65001);
+#endif
+}
+
+void showBanner() {
+    cout << "\n"
+         << "  ====================================================================\n"
+         << "    河海大学常州新校区（长荡湖校区） · 校园导航系统\n"
+         << "    数据结构课程设计 · 选题十三   校核版 v2.1\n"
+         << "  ====================================================================\n"
+         << "    邻接表 + 哈希索引 + 手写最小堆 + Dijkstra 最短路径\n"
+         << "    地图依据: 校方《楼栋信息一览表》(01图书馆 / 02公共教学楼 / 19·42·54食堂)\n"
+         << "    图规模: " << G.vexnum << " 个顶点 / " << G.edgenum << " 条无向边 / "
+         << placeCount() << " 个可选地点\n"
+         << "    提示: 若中文显示为乱码，请先执行  chcp 65001  或改用 Windows Terminal\n"
+         << "  ====================================================================\n";
+}
+
+int main(int argc, char** argv) {
+    setupConsole();
+    initGraph();
+    buildCampus();
+    loadMapFile("map_data.txt");
+    if (argc > 1 && strcmp(argv[1], "--selftest") == 0) return selfTest();
+    if (argc > 1 && strcmp(argv[1], "--export") == 0) { saveMapFile("map_export.txt"); return 0; }
+
+    showBanner();
+    while (true) {
+        cout << "\n  +--------------------------------------------------------------+\n"
+             << "  |                        功 能 菜 单                          |\n"
+             << "  +--------------------------------------------------------------+\n"
+             << "  |  1. 地点导航     编号选起点/终点，任意两点最短路线  << 推荐   |\n"
+             << "  |  2. 精确查询     宿舍房间 / 教学楼教室 自由组合查询          |\n"
+             << "  |  3. 入口对比     一次 Dijkstra 给出 A/B/C/D 16 个入口距离     |\n"
+             << "  |  4. 算法对拍     朴素版 vs 堆优化版 结果一致性与耗时          |\n"
+             << "  |  5. 校园地图     查看示意拓扑图与地点一览                    |\n"
+             << "  |  6. 图信息       顶点/边规模与各类顶点统计                   |\n"
+             << "  |  7. 重载扩展     重新读取 map_data.txt（新增地点/道路）        |\n"
+             << "  |  8. 导出路网     保存当前路网到 map_export.txt                |\n"
+             << "  |  0. 退出                                                     |\n"
+             << "  +--------------------------------------------------------------+\n"
+             << "  请选择: ";
+        string line;
+        if (!getline(cin, line)) break;
+        int op = -1;
+        if (sscanf(line.c_str(), "%d", &op) != 1) { cout << "  [提示] 请输入数字编号。\n"; continue; }
+        if (op == 0) { cout << "\n  感谢使用，再见！\n"; break; }
+        switch (op) {
+        case 1: queryPlaceToPlace();  break;
+        case 2: queryRoomToClass();   break;
+        case 3: queryAllEntrances();  break;
+        case 4: compareTwoVersions(); break;
+        case 5: showPlaces(); drawMap(); break;
+        case 6: showGraphInfo();      break;
+        case 7: loadMapFile("map_data.txt"); showBanner(); break;
+        case 8: saveMapFile("map_export.txt"); break;
+        default: cout << "  [提示] 无效选项，请输入 0~8。\n";
+        }
+    }
+    return 0;
+}
+
+==============================================================================
+文件：map_data.txt
+==============================================================================
+# ============================================================================
+# 河海大学常州新校区 校园导航系统 · 路网扩展数据（示例）
+# ----------------------------------------------------------------------------
+# 把本文件放在 campus_nav.exe 同目录，程序启动时自动读入；
+# 运行后在菜单选「7. 重载扩展」可即时生效。
+# 删掉本文件即回到代码内置的默认校园图。
+#
+# 语法（# 开头为注释）：
+#   NODE <编码> <中文名> <x> <y> [图上编号]   新增一个可选地点
+#   EDGE <编码A> <编码B> <权值米>            新增或覆盖一条道路 / 连廊
+#   <编码A> <编码B> <权值米>                 兼容 v1.0 的三列旧格式
+#
+# 坐标域 x:0~100 向东 / y:0~60 向南，与 campus_nav.cpp 的 MAP_X / MAP_Y 以及
+# campus_map.html 的坐标换算完全一致；是教学示意网格，不是真实经纬度。
+# 图上编号取自校方《楼栋信息一览表》。
+# ============================================================================
+
+# --- 示例一：08 体育馆（西南体育区，10 体育场东侧），接入 P5 / P6 路口 ---
+NODE GYM 体育馆 24 50 08
+EDGE GYM P5 60
+EDGE GYM P6 150
+
+# --- 示例二：03 学生服务中心（中央水系东北侧），接入 P11 / P9 路口 ---
+NODE SERVICE 学生服务中心 66 28 03
+EDGE SERVICE P11 40
+EDGE SERVICE P9 90
+
+# --- 示例三：覆盖既有边权（38号宿舍楼 -> 北门内路口因施工围挡绕行）---
+EDGE D38-GATE P0 260
+
+# --- 示例四：兼容 v1.0 的三列旧格式 ---
+P0 P8 210
+
+==============================================================================
+文件：gen_map.py
+==============================================================================
+# -*- coding: utf-8 -*-
+"""由 campus_nav.exe --export 生成的 map_export.txt 生成交互式校园地图 HTML。
+
+v2.1 修正：地点、路口、名称、图上编号、坐标、边权全部来自导出文件，
+不再在本脚本里重复维护一份 PLACES / ROADS 硬编码表，消除「C++ 与页面
+两份数据不一致」「扩展节点在页面上没有坐标 / 名称」的问题。
+路径分段端点改用内部编码（fromCode / toCode）映射坐标，不再按中文名反查。
+"""
+import json, math, os, heapq
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+SRC = os.path.join(BASE, "map_export.txt")
+
+# 与 campus_nav.cpp 的 MAP_X / MAP_Y 保持一致
+MAP_X, MAP_Y = 100.0, 60.0
+
+nodes = {}
+edges = []
+with open(SRC, encoding="utf-8") as f:
+    for line in f:
+        t = line.split()
+        if not t or t[0].startswith("#"):
+            continue
+        # NODE <code> <name tokens...> <x> <y> <mapNo> <kind> <selectable>
+        if t[0] == "NODE" and len(t) >= 8:
+            code = t[1]
+            x, y, mapNo, kind, sel = (float(t[-5]), float(t[-4]),
+                                     t[-3], int(t[-2]), int(t[-1]))
+            name = " ".join(t[2:-5]).replace("_", " ")
+            nodes[code] = {"name": name, "x": x, "y": y,
+                           "mapNo": "" if mapNo == "-" else mapNo,
+                           "kind": kind, "selectable": sel == 1}
+        elif t[0] == "EDGE" and len(t) == 4:
+            edges.append((t[1], t[2], float(t[3])))
+
+# VKind: K_POI=0, K_ROAD=1, K_GATE=2, K_ENTRANCE=3, K_HALL=4 ...
+places = [c for c, v in nodes.items() if v["selectable"]]
+roads = [c for c, v in nodes.items() if v["kind"] == 1]
+COORD = {c: (v["x"], v["y"]) for c, v in nodes.items()}
+NAME = {c: v["name"] for c, v in nodes.items()}
+
+adj = {}
+for a, b, w in edges:
+    adj.setdefault(a, []).append((b, w))
+    adj.setdefault(b, []).append((a, w))
+
+
+def dijkstra(s):
+    dist = {s: 0.0}
+    pre = {}
+    pq = [(0.0, s)]
+    while pq:
+        d, u = heapq.heappop(pq)
+        if d > dist.get(u, 1e18) + 1e-9:
+            continue
+        for v, w in adj.get(u, []):
+            nd = d + w
+            if nd < dist.get(v, 1e18) - 1e-9:
+                dist[v] = nd
+                pre[v] = u
+                heapq.heappush(pq, (nd, v))
+    return dist, pre
+
+
+def trace(s, t, pre):
+    if s == t:
+        return [s]
+    if t not in pre:
+        return []
+    p = [t]
+    while p[-1] != s:
+        p.append(pre[p[-1]])
+    return p[::-1]
+
+
+def edge_w(u, v):
+    return next(w for x, w in adj[u] if x == v)
+
+
+# 分段显示只保留「可选地点 / 路口」这类室外可见节点，室内节点权值累加到相邻段
+VISIBLE = set(places) | set(roads)
+paths = {}
+for s in places:
+    dist, pre = dijkstra(s)
+    for t in places:
+        key = s + "|" + t
+        if s == t:
+            paths[key] = {"dist": 0.0, "segs": []}
+            continue
+        if t not in dist:
+            paths[key] = {"dist": None, "segs": []}
+            continue
+        full = trace(s, t, pre)
+        pos = [i for i, v in enumerate(full) if v in VISIBLE]
+        segs = []
+        for a, b in zip(pos, pos[1:]):
+            w = sum(edge_w(full[j], full[j + 1]) for j in range(a, b))
+            segs.append({"from": NAME[full[a]], "to": NAME[full[b]],
+                         "fromCode": full[a], "toCode": full[b],
+                         "w": round(w, 1)})
+        paths[key] = {"dist": round(dist[t], 1), "segs": segs}
+
+# 画线用的连线（两端坐标距离 > 1 的边，避免室内重叠线）
+links = []
+seen = set()
+for a, b, w in edges:
+    if a in COORD and b in COORD:
+        ax, ay = COORD[a]
+        bx, by = COORD[b]
+        if math.hypot(ax - bx, ay - by) > 1:
+            k = tuple(sorted((a, b)))
+            if k in seen:
+                continue
+            seen.add(k)
+            links.append([a, b, round(w, 1)])
+
+# 相邻地点的标签自动错开，避免「操场 / 体育馆」「38号楼 / 2食堂」等文字重叠
+place_rows = []
+placed = []
+for c in places:
+    x, y = nodes[c]["x"], nodes[c]["y"]
+    near = sum(1 for (px, py) in placed if math.hypot(x - px, y - py) < 12)
+    placed.append((x, y))
+    place_rows.append({"code": c, "name": nodes[c]["name"], "mapNo": nodes[c]["mapNo"],
+                       "x": x, "y": y, "kind": nodes[c]["kind"],
+                       "labelDy": 26 + 16 * near})
+
+data = {
+    "places": place_rows,
+    "roads": [{"code": c, "x": COORD[c][0], "y": COORD[c][1]} for c in roads],
+    "links": links,
+    "paths": paths,
+    "coord": {c: list(v) for c, v in COORD.items()},
+    "bounds": {"x": MAP_X, "y": MAP_Y},
+}
+
+tpl = r"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>河海大学常州新校区 · 校园导航系统</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  :root {
+    --ink: #0f172a; --ink2: #475569; --line: #dbe4ee;
+    --brand: #0c6fb4; --brand2: #1496d4; --accent: #f59e0b;
+    --bg: #eef4fa; --card: #ffffff;
+  }
+  body {
+    font-family: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+    background: radial-gradient(1200px 600px at 15% -10%, #dceafa 0%, var(--bg) 55%) no-repeat, var(--bg);
+    color: var(--ink); min-height: 100vh; padding: 26px 20px 40px;
+  }
+  .wrap { max-width: 1360px; margin: 0 auto; }
+  header.top {
+    background: linear-gradient(120deg, #0b5f9e 0%, #1487c9 55%, #35b3dd 100%);
+    color: #fff; border-radius: 18px; padding: 20px 28px;
+    display: flex; align-items: center; justify-content: space-between; gap: 18px;
+    box-shadow: 0 14px 34px rgba(12,111,180,.28); flex-wrap: wrap;
+  }
+  header.top h1 { font-size: 21px; font-weight: 700; letter-spacing: .3px; }
+  header.top p { font-size: 12.5px; opacity: .88; margin-top: 6px; }
+  .stats { display: flex; gap: 22px; }
+  .stat b { display: block; font-size: 19px; font-weight: 700; }
+  .stat span { font-size: 11.5px; opacity: .8; }
+  main { display: grid; grid-template-columns: minmax(0,1fr) 380px; gap: 20px; margin-top: 20px; }
+  .card { background: var(--card); border-radius: 18px; box-shadow: 0 6px 22px rgba(23,54,86,.09); }
+  .map-card { padding: 12px 12px 6px; position: relative; overflow: hidden; }
+  .map-card::after {
+    content: "拓扑示意图 · 非地理底图"; position: absolute; right: 18px; top: 16px;
+    font-size: 11px; color: #93a7bb; letter-spacing: .5px;
+  }
+  svg#map { width: 100%; height: auto; display: block; }
+  .panel { display: flex; flex-direction: column; gap: 16px; }
+  .panel-box { padding: 18px; }
+  .field { margin-bottom: 12px; }
+  .field label { font-size: 12px; color: var(--ink2); font-weight: 600; letter-spacing: .3px; }
+  .field select {
+    width: 100%; margin-top: 6px; padding: 10px 12px; font-size: 14px; color: var(--ink);
+    border: 1.5px solid var(--line); border-radius: 10px; background: #f8fbfe; outline: none;
+    transition: .18s; font-family: inherit;
+  }
+  .field select:focus { border-color: var(--brand2); box-shadow: 0 0 0 3px rgba(20,150,212,.13); background: #fff; }
+  .row { display: flex; gap: 10px; }
+  .btn {
+    flex: 1; padding: 11px 12px; border: none; border-radius: 10px; cursor: pointer;
+    font-size: 14px; font-weight: 700; font-family: inherit; transition: .18s;
+  }
+  .btn.primary { background: linear-gradient(120deg,#0c6fb4,#1496d4); color: #fff; box-shadow: 0 6px 16px rgba(12,111,180,.3); }
+  .btn.primary:hover { transform: translateY(-1px); box-shadow: 0 9px 20px rgba(12,111,180,.36); }
+  .btn.ghost { background: #eef6fc; color: var(--brand); border: 1.5px solid #cfe5f6; flex: 0 0 54px; font-size: 16px; }
+  .btn.ghost:hover { background: #e2f0fb; }
+  .hint { font-size: 11.5px; color: #7d93a8; margin-top: 10px; line-height: 1.6; }
+  #result { padding: 0 18px 18px; }
+  .res-head { display: flex; align-items: baseline; gap: 8px; padding-top: 4px; }
+  .res-head .num { font-size: 34px; font-weight: 800; color: var(--brand); letter-spacing: -1px; }
+  .res-head .unit { font-size: 15px; color: var(--ink2); font-weight: 600; }
+  .res-sub { font-size: 12.5px; color: var(--ink2); margin: 4px 0 14px; }
+  .res-sub b { color: var(--accent); }
+  ol.segs { list-style: none; display: flex; flex-direction: column; gap: 2px; }
+  ol.segs li {
+    display: grid; grid-template-columns: 22px 1fr auto; gap: 8px; align-items: center;
+    font-size: 12.5px; padding: 8px 6px; border-radius: 8px; color: #33475c;
+  }
+  ol.segs li:nth-child(odd) { background: #f7fafd; }
+  ol.segs .idx {
+    width: 20px; height: 20px; border-radius: 50%; background: #e3f1fb; color: var(--brand);
+    font-size: 11px; font-weight: 700; display: grid; place-items: center;
+  }
+  ol.segs .w { font-variant-numeric: tabular-nums; color: var(--brand); font-weight: 700; }
+  .empty { padding: 26px 0; text-align: center; color: #9aacbe; font-size: 13px; }
+  .fade { animation: fade .35s ease; }
+  @keyframes fade { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+  .legend { display: flex; flex-wrap: wrap; gap: 14px; padding: 12px 18px 16px; font-size: 12px; color: var(--ink2); }
+  .lg { display: flex; align-items: center; gap: 6px; }
+  .dot { width: 11px; height: 11px; border-radius: 50%; }
+  @media (max-width: 1040px) { main { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div>
+      <h1>河海大学常州新校区 · 校园导航系统</h1>
+      <p>数据结构课程设计 · 邻接表 + 哈希索引 + 手写最小堆 + Dijkstra 最短路径 · 依据校方《楼栋信息一览表》</p>
+    </div>
+    <div class="stats">
+      <div class="stat"><b id="s-place">0</b><span>可选地点</span></div>
+      <div class="stat"><b id="s-road">0</b><span>道路路口</span></div>
+      <div class="stat"><b id="s-edge">0</b><span>室外路段</span></div>
+    </div>
+  </header>
+
+  <main>
+    <section class="card map-card">
+      <svg id="map" viewBox="0 0 1000 664" preserveAspectRatio="xMidYMid meet"></svg>
+      <div class="legend">
+        <div class="lg"><span class="dot" style="background:#f59e0b"></span>宿舍区</div>
+        <div class="lg"><span class="dot" style="background:#0c6fb4"></span>教学区（02 公共教学楼）</div>
+        <div class="lg"><span class="dot" style="background:#14a37f"></span>校园地点</div>
+        <div class="lg"><span class="dot" style="background:#94a3b8;width:8px;height:8px"></span>道路路口</div>
+        <div class="lg"><span class="dot" style="background:#0ea5e9;border-radius:2px;height:4px;width:18px"></span>最短路线</div>
+        <div class="lg"><span class="dot" style="background:#bfe3f5"></span>西侧水系</div>
+      </div>
+      <div class="hint" style="padding:0 18px 14px">四至：上 北门(3号门) · 下 南门(1号门) · 右 东门(2号门) · 左 西门临校河；地点标签前缀为导览图编号。</div>
+    </section>
+
+    <aside class="panel">
+      <div class="card panel-box">
+        <div class="field">
+          <label>起点</label>
+          <select id="from"></select>
+        </div>
+        <div class="field">
+          <label>终点</label>
+          <select id="to"></select>
+        </div>
+        <div class="row">
+          <button class="btn primary" id="go">查询最短路线</button>
+          <button class="btn ghost" id="swap" title="交换起终点">⇅</button>
+        </div>
+        <div class="hint">提示：也可直接点击地图上的地点——第一次点击设起点，第二次点击设终点并自动查询。</div>
+      </div>
+      <div class="card" id="result">
+        <div class="empty">请选择起点与终点后查询</div>
+      </div>
+    </aside>
+  </main>
+</div>
+
+<script>
+const DATA = __DATA__;
+const SVGNS = "http://www.w3.org/2000/svg";
+// 与 C++ 版同一坐标域、同一比例系数：x/y 等比，不产生拉伸
+const S = 8.4;
+const PX = x => 80 + x * S;
+const PY = y => 80 + y * S;
+const svg = document.getElementById("map");
+
+function el(tag, attrs) {
+  const e = document.createElementNS(SVGNS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  return e;
+}
+
+// 画布背景网格（0~100 x 0~60）
+const grid = el("g", { opacity: ".5" });
+for (let i = 0; i <= 10; i++) {
+  grid.appendChild(el("line", { x1: PX(i*10), y1: PY(0), x2: PX(i*10), y2: PY(60), stroke: "#eaf1f8", "stroke-width": 1 }));
+}
+for (let j = 0; j <= 6; j++) {
+  grid.appendChild(el("line", { x1: PX(0), y1: PY(j*10), x2: PX(100), y2: PY(j*10), stroke: "#eaf1f8", "stroke-width": 1 }));
+}
+svg.appendChild(grid);
+
+// 校区边界 + 四至 + 西侧水系（与 ASCII 示意图一致）
+const gB = el("g", {});
+gB.appendChild(el("rect", { x: PX(0), y: PY(0), width: PX(100)-PX(0), height: PY(60)-PY(0),
+  fill: "#f7fcff", stroke: "#bcd8ee", "stroke-width": 2, rx: 10 }));
+gB.appendChild(el("rect", { x: 52, y: 92, width: 22, height: 480, fill: "#bfe3f5", opacity: ".7", rx: 11 }));
+const wtext = el("text", { x: 34, y: 332, "text-anchor": "middle", "font-size": 12,
+  fill: "#5b94b8", transform: "rotate(-90 34 332)" });
+wtext.textContent = "西侧水系";
+gB.appendChild(wtext);
+function gate(x, y, label, anchor) {
+  gB.appendChild(el("circle", { cx: x, cy: y, r: 5, fill: "#e2554e" }));
+  const t = el("text", { x: x, y: y - 12, "text-anchor": anchor, "font-size": 12.5,
+    fill: "#a03b36", "font-weight": 700 });
+  t.textContent = label;
+  gB.appendChild(t);
+}
+gate(PX(50), PY(0),  "北门(3号门)", "middle");
+gate(PX(50), PY(60), "南门(1号门)", "middle");
+gate(PX(100), PY(30), "东门(2号门)", "end");
+gate(PX(0),  PY(30), "西门", "end");
+svg.appendChild(gB);
+
+// 画道路
+const gRoad = el("g", {});
+DATA.links.forEach(([a, b]) => {
+  const p = DATA.coord[a], q = DATA.coord[b];
+  if (!p || !q) return;
+  gRoad.appendChild(el("line", {
+    x1: PX(p[0]), y1: PY(p[1]), x2: PX(q[0]), y2: PY(q[1]),
+    stroke: "#cfe0ef", "stroke-width": 3.2, "stroke-linecap": "round"
+  }));
+});
+svg.appendChild(gRoad);
+
+// 画路口
+const gRoadPt = el("g", {});
+DATA.roads.forEach(r => {
+  gRoadPt.appendChild(el("circle", { cx: PX(r.x), cy: PY(r.y), r: 3.6, fill: "#94a3b8" }));
+});
+svg.appendChild(gRoadPt);
+
+// 画路径层（在节点下方）
+const gPath = el("g", {});
+svg.appendChild(gPath);
+
+// 画地点（kind 与 C++ VKind 数值对应：0 地点 / 2 宿舍门 / 4 教学楼门厅）
+const KIND_COLOR = { 0: "#14a37f", 2: "#f59e0b", 4: "#0c6fb4" };
+const gPlace = el("g", {});
+DATA.places.forEach(p => {
+  const g = el("g", { style: "cursor:pointer" });
+  const cx = PX(p.x), cy = PY(p.y);
+  const color = KIND_COLOR[p.kind] || "#14a37f";
+  g.appendChild(el("circle", { cx, cy, r: 15, fill: color, opacity: ".13" }));
+  g.appendChild(el("circle", { cx, cy, r: 7.5, fill: color, stroke: "#fff", "stroke-width": 2.5 }));
+  const t = el("text", {
+    x: cx, y: cy + (p.labelDy || 26), "text-anchor": "middle", "font-size": 13,
+    "font-family": 'system-ui,"Microsoft YaHei",sans-serif',
+    fill: "#22384d", "font-weight": 600
+  });
+  t.textContent = (p.mapNo ? p.mapNo + " " : "") + p.name;
+  g.appendChild(t);
+  g.addEventListener("click", () => onPick(p.code));
+  gPlace.appendChild(g);
+});
+svg.appendChild(gPlace);
+
+// 下拉框
+const selFrom = document.getElementById("from"), selTo = document.getElementById("to");
+DATA.places.forEach(p => {
+  const label = (p.mapNo ? p.mapNo + " " : "") + p.name;
+  selFrom.appendChild(new Option(label, p.code));
+  selTo.appendChild(new Option(label, p.code));
+});
+selFrom.value = "D38-GATE";
+selTo.value = "LIB";
+document.getElementById("s-place").textContent = DATA.places.length;
+document.getElementById("s-road").textContent = DATA.roads.length;
+document.getElementById("s-edge").textContent = DATA.links.length;
+
+let pickStage = 0;
+function onPick(code) {
+  if (pickStage === 0) { selFrom.value = code; pickStage = 1; }
+  else { selTo.value = code; pickStage = 0; run(); }
+}
+
+document.getElementById("go").addEventListener("click", run);
+document.getElementById("swap").addEventListener("click", () => {
+  const a = selFrom.value; selFrom.value = selTo.value; selTo.value = a; run();
+});
+
+function run() {
+  const s = selFrom.value, t = selTo.value;
+  const p = DATA.paths[s + "|" + t];
+  gPath.innerHTML = "";
+  if (!p || p.dist === null) {
+    document.getElementById("result").innerHTML = '<div class="empty">两点之间暂无可达路径</div>';
+    return;
+  }
+  if (s === t) {
+    document.getElementById("result").innerHTML = '<div class="empty">起点与终点相同，距离为 0</div>';
+    return;
+  }
+  // 高亮折线：用分段端点的内部编码直接查坐标（不再按中文名反查）
+  const pts = [];
+  p.segs.forEach((sg, i) => {
+    if (i === 0 && DATA.coord[sg.fromCode]) pts.push(DATA.coord[sg.fromCode]);
+    if (DATA.coord[sg.toCode]) pts.push(DATA.coord[sg.toCode]);
+  });
+  if (pts.length >= 2) {
+    const pl = el("polyline", {
+      points: pts.map(c => PX(c[0]) + "," + PY(c[1])).join(" "),
+      fill: "none", stroke: "#0ea5e9", "stroke-width": 6.5,
+      "stroke-linecap": "round", "stroke-linejoin": "round", opacity: ".92"
+    });
+    gPath.appendChild(pl);
+    const len = (pl.getTotalLength ? pl.getTotalLength() : 0) || 0;
+    if (len > 1) {
+      pl.setAttribute("stroke-dasharray", len);
+      pl.setAttribute("stroke-dashoffset", len);
+      pl.style.transition = "stroke-dashoffset .7s ease";
+      requestAnimationFrame(() => pl.setAttribute("stroke-dashoffset", 0));
+    }
+  }
+  const mins = Math.floor(p.dist / 1.3 / 60), secs = Math.floor(p.dist / 1.3) % 60;
+  let html = '<div class="res-head fade"><span class="num">' + p.dist.toFixed(1) +
+    '</span><span class="unit">米</span></div>' +
+    '<div class="res-sub">步行约 <b>' + mins + " 分 " + secs + " 秒</b> · 共 " + p.segs.length + ' 段</div>' +
+    '<ol class="segs fade">';
+  p.segs.forEach((sg, i) => {
+    html += '<li><span class="idx">' + (i + 1) + '</span><span>' + sg.from + " → " + sg.to +
+      '</span><span class="w">' + sg.w.toFixed(1) + '</span></li>';
+  });
+  html += "</ol>";
+  document.getElementById("result").innerHTML = html;
+}
+
+run();
+</script>
+</body>
+</html>
+"""
+
+html = tpl.replace("__DATA__", json.dumps(data, ensure_ascii=False, separators=(",", ":")))
+out = os.path.join(BASE, "campus_map.html")
+with open(out, "w", encoding="utf-8", newline="\n") as f:
+    f.write(html)
+
+print("D38-GATE->LIB :", paths["D38-GATE|LIB"]["dist"])
+print("D38-GATE->A-H :", paths["D38-GATE|A-H"]["dist"])
+print("LIB->FIELD    :", paths["LIB|FIELD"]["dist"])
+print("GYM->D38-GATE :", paths.get("GYM|D38-GATE", {}).get("dist"))
+print("places=%d roads=%d links=%d paths=%d html=%d bytes" %
+      (len(places), len(roads), len(links), len(paths), len(html)))
+
+==============================================================================
+文件：campus_map.html
+==============================================================================
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>河海大学常州新校区 · 校园导航系统</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  :root {
+    --ink: #0f172a; --ink2: #475569; --line: #dbe4ee;
+    --brand: #0c6fb4; --brand2: #1496d4; --accent: #f59e0b;
+    --bg: #eef4fa; --card: #ffffff;
+  }
+  body {
+    font-family: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+    background: radial-gradient(1200px 600px at 15% -10%, #dceafa 0%, var(--bg) 55%) no-repeat, var(--bg);
+    color: var(--ink); min-height: 100vh; padding: 26px 20px 40px;
+  }
+  .wrap { max-width: 1360px; margin: 0 auto; }
+  header.top {
+    background: linear-gradient(120deg, #0b5f9e 0%, #1487c9 55%, #35b3dd 100%);
+    color: #fff; border-radius: 18px; padding: 20px 28px;
+    display: flex; align-items: center; justify-content: space-between; gap: 18px;
+    box-shadow: 0 14px 34px rgba(12,111,180,.28); flex-wrap: wrap;
+  }
+  header.top h1 { font-size: 21px; font-weight: 700; letter-spacing: .3px; }
+  header.top p { font-size: 12.5px; opacity: .88; margin-top: 6px; }
+  .stats { display: flex; gap: 22px; }
+  .stat b { display: block; font-size: 19px; font-weight: 700; }
+  .stat span { font-size: 11.5px; opacity: .8; }
+  main { display: grid; grid-template-columns: minmax(0,1fr) 380px; gap: 20px; margin-top: 20px; }
+  .card { background: var(--card); border-radius: 18px; box-shadow: 0 6px 22px rgba(23,54,86,.09); }
+  .map-card { padding: 12px 12px 6px; position: relative; overflow: hidden; }
+  .map-card::after {
+    content: "拓扑示意图 · 非地理底图"; position: absolute; right: 18px; top: 16px;
+    font-size: 11px; color: #93a7bb; letter-spacing: .5px;
+  }
+  svg#map { width: 100%; height: auto; display: block; }
+  .panel { display: flex; flex-direction: column; gap: 16px; }
+  .panel-box { padding: 18px; }
+  .field { margin-bottom: 12px; }
+  .field label { font-size: 12px; color: var(--ink2); font-weight: 600; letter-spacing: .3px; }
+  .field select {
+    width: 100%; margin-top: 6px; padding: 10px 12px; font-size: 14px; color: var(--ink);
+    border: 1.5px solid var(--line); border-radius: 10px; background: #f8fbfe; outline: none;
+    transition: .18s; font-family: inherit;
+  }
+  .field select:focus { border-color: var(--brand2); box-shadow: 0 0 0 3px rgba(20,150,212,.13); background: #fff; }
+  .row { display: flex; gap: 10px; }
+  .btn {
+    flex: 1; padding: 11px 12px; border: none; border-radius: 10px; cursor: pointer;
+    font-size: 14px; font-weight: 700; font-family: inherit; transition: .18s;
+  }
+  .btn.primary { background: linear-gradient(120deg,#0c6fb4,#1496d4); color: #fff; box-shadow: 0 6px 16px rgba(12,111,180,.3); }
+  .btn.primary:hover { transform: translateY(-1px); box-shadow: 0 9px 20px rgba(12,111,180,.36); }
+  .btn.ghost { background: #eef6fc; color: var(--brand); border: 1.5px solid #cfe5f6; flex: 0 0 54px; font-size: 16px; }
+  .btn.ghost:hover { background: #e2f0fb; }
+  .hint { font-size: 11.5px; color: #7d93a8; margin-top: 10px; line-height: 1.6; }
+  #result { padding: 0 18px 18px; }
+  .res-head { display: flex; align-items: baseline; gap: 8px; padding-top: 4px; }
+  .res-head .num { font-size: 34px; font-weight: 800; color: var(--brand); letter-spacing: -1px; }
+  .res-head .unit { font-size: 15px; color: var(--ink2); font-weight: 600; }
+  .res-sub { font-size: 12.5px; color: var(--ink2); margin: 4px 0 14px; }
+  .res-sub b { color: var(--accent); }
+  ol.segs { list-style: none; display: flex; flex-direction: column; gap: 2px; }
+  ol.segs li {
+    display: grid; grid-template-columns: 22px 1fr auto; gap: 8px; align-items: center;
+    font-size: 12.5px; padding: 8px 6px; border-radius: 8px; color: #33475c;
+  }
+  ol.segs li:nth-child(odd) { background: #f7fafd; }
+  ol.segs .idx {
+    width: 20px; height: 20px; border-radius: 50%; background: #e3f1fb; color: var(--brand);
+    font-size: 11px; font-weight: 700; display: grid; place-items: center;
+  }
+  ol.segs .w { font-variant-numeric: tabular-nums; color: var(--brand); font-weight: 700; }
+  .empty { padding: 26px 0; text-align: center; color: #9aacbe; font-size: 13px; }
+  .fade { animation: fade .35s ease; }
+  @keyframes fade { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+  .legend { display: flex; flex-wrap: wrap; gap: 14px; padding: 12px 18px 16px; font-size: 12px; color: var(--ink2); }
+  .lg { display: flex; align-items: center; gap: 6px; }
+  .dot { width: 11px; height: 11px; border-radius: 50%; }
+  @media (max-width: 1040px) { main { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div>
+      <h1>河海大学常州新校区 · 校园导航系统</h1>
+      <p>数据结构课程设计 · 邻接表 + 哈希索引 + 手写最小堆 + Dijkstra 最短路径 · 依据校方《楼栋信息一览表》</p>
+    </div>
+    <div class="stats">
+      <div class="stat"><b id="s-place">0</b><span>可选地点</span></div>
+      <div class="stat"><b id="s-road">0</b><span>道路路口</span></div>
+      <div class="stat"><b id="s-edge">0</b><span>室外路段</span></div>
+    </div>
+  </header>
+
+  <main>
+    <section class="card map-card">
+      <svg id="map" viewBox="0 0 1000 664" preserveAspectRatio="xMidYMid meet"></svg>
+      <div class="legend">
+        <div class="lg"><span class="dot" style="background:#f59e0b"></span>宿舍区</div>
+        <div class="lg"><span class="dot" style="background:#0c6fb4"></span>教学区（02 公共教学楼）</div>
+        <div class="lg"><span class="dot" style="background:#14a37f"></span>校园地点</div>
+        <div class="lg"><span class="dot" style="background:#94a3b8;width:8px;height:8px"></span>道路路口</div>
+        <div class="lg"><span class="dot" style="background:#0ea5e9;border-radius:2px;height:4px;width:18px"></span>最短路线</div>
+        <div class="lg"><span class="dot" style="background:#bfe3f5"></span>西侧水系</div>
+      </div>
+      <div class="hint" style="padding:0 18px 14px">四至：上 北门(3号门) · 下 南门(1号门) · 右 东门(2号门) · 左 西门临校河；地点标签前缀为导览图编号。</div>
+    </section>
+
+    <aside class="panel">
+      <div class="card panel-box">
+        <div class="field">
+          <label>起点</label>
+          <select id="from"></select>
+        </div>
+        <div class="field">
+          <label>终点</label>
+          <select id="to"></select>
+        </div>
+        <div class="row">
+          <button class="btn primary" id="go">查询最短路线</button>
+          <button class="btn ghost" id="swap" title="交换起终点">⇅</button>
+        </div>
+        <div class="hint">提示：也可直接点击地图上的地点——第一次点击设起点，第二次点击设终点并自动查询。</div>
+      </div>
+      <div class="card" id="result">
+        <div class="empty">请选择起点与终点后查询</div>
+      </div>
+    </aside>
+  </main>
+</div>
+
+<script>
+const DATA = {"places":[{"code":"D38-GATE","name":"38号宿舍楼","mapNo":"38","x":64.0,"y":8.0,"kind":2,"labelDy":26},{"code":"A-H","name":"A教学楼","mapNo":"02A","x":56.0,"y":20.0,"kind":4,"labelDy":26},{"code":"B-H","name":"B教学楼","mapNo":"02B","x":44.0,"y":20.0,"kind":4,"labelDy":26},{"code":"C-H","name":"C教学楼","mapNo":"02C","x":38.0,"y":30.0,"kind":4,"labelDy":42},{"code":"D-H","name":"D教学楼","mapNo":"02D","x":40.0,"y":38.0,"kind":4,"labelDy":42},{"code":"LIB","name":"图书馆","mapNo":"01","x":50.0,"y":30.0,"kind":0,"labelDy":58},{"code":"FIELD","name":"操场","mapNo":"10","x":16.0,"y":48.0,"kind":0,"labelDy":26},{"code":"CANT1","name":"1食堂","mapNo":"19","x":18.0,"y":24.0,"kind":0,"labelDy":26},{"code":"CANT2","name":"2食堂","mapNo":"42","x":72.0,"y":14.0,"kind":0,"labelDy":42},{"code":"CANT3","name":"3食堂","mapNo":"54","x":84.0,"y":28.0,"kind":0,"labelDy":26},{"code":"GYM","name":"体育馆","mapNo":"08","x":24.0,"y":50.0,"kind":0,"labelDy":42},{"code":"SERVICE","name":"学生服务中心","mapNo":"03","x":66.0,"y":28.0,"kind":0,"labelDy":26}],"roads":[{"code":"P0","x":50.0,"y":4.0},{"code":"P1","x":78.0,"y":8.0},{"code":"P2","x":94.0,"y":30.0},{"code":"P3","x":78.0,"y":52.0},{"code":"P4","x":50.0,"y":56.0},{"code":"P5","x":22.0,"y":52.0},{"code":"P6","x":6.0,"y":30.0},{"code":"P7","x":22.0,"y":8.0},{"code":"P8","x":50.0,"y":24.0},{"code":"P9","x":50.0,"y":40.0},{"code":"P10","x":36.0,"y":30.0},{"code":"P11","x":66.0,"y":30.0}],"links":[["P0","B-S",207.2],["P0","A-S",207.2],["P0","D38-GATE",260.0],["P0","P8",210.0],["P0","P7",362.0],["P0","P1",362.0],["P1","CANT2",88.2],["P1","D38-GATE",145.6],["P1","P11",320.8],["P1","P2",348.2],["P2","CANT3",106.1],["P2","P11",358.4],["P2","P3",348.2],["P3","P9",389.9],["P3","P4",362.0],["P4","D-N",241.9],["P4","P9",204.8],["P4","P5",362.0],["P5","GYM",60.0],["P5","C-N",308.7],["P5","FIELD",75.0],["P5","P10",333.8],["P5","P6",348.2],["P6","GYM",150.0],["P6","CANT1",139.5],["P6","FIELD",214.1],["P6","P10",384.0],["P6","P7",348.2],["P7","CANT1",171.5],["P7","P8",412.8],["P8","D-S",205.1],["P8","C-W",168.0],["P8","B-E",52.0],["P8","A-E",102.4],["P8","LIB",62.4],["P8","P10",195.0],["P8","P11",218.7],["P8","P9",204.8],["P9","SERVICE",90.0],["P9","D-W",136.8],["P9","C-S",144.5],["P9","B-N",247.2],["P9","A-N",247.2],["P9","LIB",104.0],["P9","P10",220.2],["P9","P11",241.5],["P10","D-E",110.6],["P10","C-E",52.0],["P10","B-W",116.3],["P10","LIB",145.6],["P10","P11",384.0],["P11","SERVICE",40.0],["P11","A-W",170.6],["P11","CANT3",188.4],["P11","CANT2",177.7],["P11","LIB",166.4],["A-H","A-N",20.0],["A-H","A-S",14.0],["A-H","A-W",18.0],["A-H","A-E",16.0],["B-H","B-N",20.0],["B-H","B-S",14.0],["B-H","B-W",18.0],["B-H","B-E",16.0],["C-H","C-N",20.0],["C-H","C-S",14.0],["C-H","C-W",18.0],["C-H","C-E",16.0],["D-H","D-N",20.0],["D-H","D-S",14.0],["D-H","D-W",18.0],["D-H","D-E",16.0]],"paths":{"D38-GATE|D38-GATE":{"dist":0.0,"segs":[]},"D38-GATE|A-H":{"dist":481.2,"segs":[{"from":"38号宿舍楼","to":"校园路口 P0","fromCode":"D38-GATE","toCode":"P0","w":260.0},{"from":"校园路口 P0","to":"A教学楼","fromCode":"P0","toCode":"A-H","w":221.2}]},"D38-GATE|B-H":{"dist":481.2,"segs":[{"from":"38号宿舍楼","to":"校园路口 P0","fromCode":"D38-GATE","toCode":"P0","w":260.0},{"from":"校园路口 P0","to":"B教学楼","fromCode":"P0","toCode":"B-H","w":221.2}]},"D38-GATE|C-H":{"dist":656.0,"segs":[{"from":"38号宿舍楼","to":"校园路口 P0","fromCode":"D38-GATE","toCode":"P0","w":260.0},{"from":"校园路口 P0","to":"校园路口 P8","fromCode":"P0","toCode":"P8","w":210.0},{"from":"校园路口 P8","to":"C教学楼","fromCode":"P8","toCode":"C-H","w":186.0}]},"D38-GATE|D-H":{"dist":689.1,"segs":[{"from":"38号宿舍楼","to":"校园路口 P0","fromCode":"D38-GATE","toCode":"P0","w":260.0},{"from":"校园路口 P0","to":"校园路口 P8","fromCode":"P0","toCode":"P8","w":210.0},{"from":"校园路口 P8","to":"D教学楼","fromCode":"P8","toCode":"D-H","w":219.1}]},"D38-GATE|LIB":{"dist":532.4,"segs":[{"from":"38号宿舍楼","to":"校园路口 P0","fromCode":"D38-GATE","toCode":"P0","w":260.0},{"from":"校园路口 P0","to":"校园路口 P8","fromCode":"P0","toCode":"P8","w":210.0},{"from":"校园路口 P8","to":"图书馆","fromCode":"P8","toCode":"LIB","w":62.4}]},"D38-GATE|FIELD":{"dist":1024.3,"segs":[{"from":"38号宿舍楼","to":"校园路口 P0","fromCode":"D38-GATE","toCode":"P0","w":260.0},{"from":"校园路口 P0","to":"B教学楼","fromCode":"P0","toCode":"B-H","w":221.2},{"from":"B教学楼","to":"校园路口 P10","fromCode":"B-H","toCode":"P10","w":134.3},{"from":"校园路口 P10","to":"校园路口 P5","fromCode":"P10","toCode":"P5","w":333.8},{"from":"校园路口 P5","to":"操场","fromCode":"P5","toCode":"FIELD","w":75.0}]},"D38-GATE|CANT1":{"dist":793.5,"segs":[{"from":"38号宿舍楼","to":"校园路口 P0","fromCode":"D38-GATE","toCode":"P0","w":260.0},{"from":"校园路口 P0","to":"校园路口 P7","fromCode":"P0","toCode":"P7","w":362.0},{"from":"校园路口 P7","to":"1食堂","fromCode":"P7","toCode":"CANT1","w":171.5}]},"D38-GATE|CANT2":{"dist":233.8,"segs":[{"from":"38号宿舍楼","to":"校园路口 P1","fromCode":"D38-GATE","toCode":"P1","w":145.6},{"from":"校园路口 P1","to":"2食堂","fromCode":"P1","toCode":"CANT2","w":88.2}]},"D38-GATE|CANT3":{"dist":599.9,"segs":[{"from":"38号宿舍楼","to":"校园路口 P1","fromCode":"D38-GATE","toCode":"P1","w":145.6},{"from":"校园路口 P1","to":"2食堂","fromCode":"P1","toCode":"CANT2","w":88.2},{"from":"2食堂","to":"校园路口 P11","fromCode":"CANT2","toCode":"P11","w":177.7},{"from":"校园路口 P11","to":"3食堂","fromCode":"P11","toCode":"CANT3","w":188.4}]},"D38-GATE|GYM":{"dist":1009.3,"segs":[{"from":"38号宿舍楼","to":"校园路口 P0","fromCode":"D38-GATE","toCode":"P0","w":260.0},{"from":"校园路口 P0","to":"B教学楼","fromCode":"P0","toCode":"B-H","w":221.2},{"from":"B教学楼","to":"校园路口 P10","fromCode":"B-H","toCode":"P10","w":134.3},{"from":"校园路口 P10","to":"校园路口 P5","fromCode":"P10","toCode":"P5","w":333.8},{"from":"校园路口 P5","to":"体育馆","fromCode":"P5","toCode":"GYM","w":60.0}]},"D38-GATE|SERVICE":{"dist":451.5,"segs":[{"from":"38号宿舍楼","to":"校园路口 P1","fromCode":"D38-GATE","toCode":"P1","w":145.6},{"from":"校园路口 P1","to":"2食堂","fromCode":"P1","toCode":"CANT2","w":88.2},{"from":"2食堂","to":"校园路口 P11","fromCode":"CANT2","toCode":"P11","w":177.7},{"from":"校园路口 P11","to":"学生服务中心","fromCode":"P11","toCode":"SERVICE","w":40.0}]},"A-H|D38-GATE":{"dist":481.2,"segs":[{"from":"A教学楼","to":"校园路口 P0","fromCode":"A-H","toCode":"P0","w":221.2},{"from":"校园路口 P0","to":"38号宿舍楼","fromCode":"P0","toCode":"D38-GATE","w":260.0}]},"A-H|A-H":{"dist":0.0,"segs":[]},"A-H|B-H":{"dist":186.4,"segs":[{"from":"A教学楼","to":"校园路口 P8","fromCode":"A-H","toCode":"P8","w":118.4},{"from":"校园路口 P8","to":"B教学楼","fromCode":"P8","toCode":"B-H","w":68.0}]},"A-H|C-H":{"dist":304.4,"segs":[{"from":"A教学楼","to":"校园路口 P8","fromCode":"A-H","toCode":"P8","w":118.4},{"from":"校园路口 P8","to":"C教学楼","fromCode":"P8","toCode":"C-H","w":186.0}]},"A-H|D-H":{"dist":337.5,"segs":[{"from":"A教学楼","to":"校园路口 P8","fromCode":"A-H","toCode":"P8","w":118.4},{"from":"校园路口 P8","to":"D教学楼","fromCode":"P8","toCode":"D-H","w":219.1}]},"A-H|LIB":{"dist":180.8,"segs":[{"from":"A教学楼","to":"校园路口 P8","fromCode":"A-H","toCode":"P8","w":118.4},{"from":"校园路口 P8","to":"图书馆","fromCode":"P8","toCode":"LIB","w":62.4}]},"A-H|FIELD":{"dist":708.1,"segs":[{"from":"A教学楼","to":"校园路口 P8","fromCode":"A-H","toCode":"P8","w":118.4},{"from":"校园路口 P8","to":"C教学楼","fromCode":"P8","toCode":"C-H","w":186.0},{"from":"C教学楼","to":"校园路口 P5","fromCode":"C-H","toCode":"P5","w":328.7},{"from":"校园路口 P5","to":"操场","fromCode":"P5","toCode":"FIELD","w":75.0}]},"A-H|CANT1":{"dist":702.7,"segs":[{"from":"A教学楼","to":"校园路口 P8","fromCode":"A-H","toCode":"P8","w":118.4},{"from":"校园路口 P8","to":"校园路口 P7","fromCode":"P8","toCode":"P7","w":412.8},{"from":"校园路口 P7","to":"1食堂","fromCode":"P7","toCode":"CANT1","w":171.5}]},"A-H|CANT2":{"dist":366.3,"segs":[{"from":"A教学楼","to":"校园路口 P11","fromCode":"A-H","toCode":"P11","w":188.6},{"from":"校园路口 P11","to":"2食堂","fromCode":"P11","toCode":"CANT2","w":177.7}]},"A-H|CANT3":{"dist":377.0,"segs":[{"from":"A教学楼","to":"校园路口 P11","fromCode":"A-H","toCode":"P11","w":188.6},{"from":"校园路口 P11","to":"3食堂","fromCode":"P11","toCode":"CANT3","w":188.4}]},"A-H|GYM":{"dist":693.1,"segs":[{"from":"A教学楼","to":"校园路口 P8","fromCode":"A-H","toCode":"P8","w":118.4},{"from":"校园路口 P8","to":"C教学楼","fromCode":"P8","toCode":"C-H","w":186.0},{"from":"C教学楼","to":"校园路口 P5","fromCode":"C-H","toCode":"P5","w":328.7},{"from":"校园路口 P5","to":"体育馆","fromCode":"P5","toCode":"GYM","w":60.0}]},"A-H|SERVICE":{"dist":228.6,"segs":[{"from":"A教学楼","to":"校园路口 P11","fromCode":"A-H","toCode":"P11","w":188.6},{"from":"校园路口 P11","to":"学生服务中心","fromCode":"P11","toCode":"SERVICE","w":40.0}]},"B-H|D38-GATE":{"dist":481.2,"segs":[{"from":"B教学楼","to":"校园路口 P0","fromCode":"B-H","toCode":"P0","w":221.2},{"from":"校园路口 P0","to":"38号宿舍楼","fromCode":"P0","toCode":"D38-GATE","w":260.0}]},"B-H|A-H":{"dist":186.4,"segs":[{"from":"B教学楼","to":"校园路口 P8","fromCode":"B-H","toCode":"P8","w":68.0},{"from":"校园路口 P8","to":"A教学楼","fromCode":"P8","toCode":"A-H","w":118.4}]},"B-H|B-H":{"dist":0.0,"segs":[]},"B-H|C-H":{"dist":202.3,"segs":[{"from":"B教学楼","to":"校园路口 P10","fromCode":"B-H","toCode":"P10","w":134.3},{"from":"校园路口 P10","to":"C教学楼","fromCode":"P10","toCode":"C-H","w":68.0}]},"B-H|D-H":{"dist":260.9,"segs":[{"from":"B教学楼","to":"校园路口 P10","fromCode":"B-H","toCode":"P10","w":134.3},{"from":"校园路口 P10","to":"D教学楼","fromCode":"P10","toCode":"D-H","w":126.6}]},"B-H|LIB":{"dist":130.4,"segs":[{"from":"B教学楼","to":"校园路口 P8","fromCode":"B-H","toCode":"P8","w":68.0},{"from":"校园路口 P8","to":"图书馆","fromCode":"P8","toCode":"LIB","w":62.4}]},"B-H|FIELD":{"dist":543.1,"segs":[{"from":"B教学楼","to":"校园路口 P10","fromCode":"B-H","toCode":"P10","w":134.3},{"from":"校园路口 P10","to":"校园路口 P5","fromCode":"P10","toCode":"P5","w":333.8},{"from":"校园路口 P5","to":"操场","fromCode":"P5","toCode":"FIELD","w":75.0}]},"B-H|CANT1":{"dist":652.3,"segs":[{"from":"B教学楼","to":"校园路口 P8","fromCode":"B-H","toCode":"P8","w":68.0},{"from":"校园路口 P8","to":"校园路口 P7","fromCode":"P8","toCode":"P7","w":412.8},{"from":"校园路口 P7","to":"1食堂","fromCode":"P7","toCode":"CANT1","w":171.5}]},"B-H|CANT2":{"dist":464.4,"segs":[{"from":"B教学楼","to":"校园路口 P8","fromCode":"B-H","toCode":"P8","w":68.0},{"from":"校园路口 P8","to":"校园路口 P11","fromCode":"P8","toCode":"P11","w":218.7},{"from":"校园路口 P11","to":"2食堂","fromCode":"P11","toCode":"CANT2","w":177.7}]},"B-H|CANT3":{"dist":475.1,"segs":[{"from":"B教学楼","to":"校园路口 P8","fromCode":"B-H","toCode":"P8","w":68.0},{"from":"校园路口 P8","to":"校园路口 P11","fromCode":"P8","toCode":"P11","w":218.7},{"from":"校园路口 P11","to":"3食堂","fromCode":"P11","toCode":"CANT3","w":188.4}]},"B-H|GYM":{"dist":528.1,"segs":[{"from":"B教学楼","to":"校园路口 P10","fromCode":"B-H","toCode":"P10","w":134.3},{"from":"校园路口 P10","to":"校园路口 P5","fromCode":"P10","toCode":"P5","w":333.8},{"from":"校园路口 P5","to":"体育馆","fromCode":"P5","toCode":"GYM","w":60.0}]},"B-H|SERVICE":{"dist":324.4,"segs":[{"from":"B教学楼","to":"校园路口 P8","fromCode":"B-H","toCode":"P8","w":68.0},{"from":"校园路口 P8","to":"图书馆","fromCode":"P8","toCode":"LIB","w":62.4},{"from":"图书馆","to":"校园路口 P9","fromCode":"LIB","toCode":"P9","w":104.0},{"from":"校园路口 P9","to":"学生服务中心","fromCode":"P9","toCode":"SERVICE","w":90.0}]},"C-H|D38-GATE":{"dist":656.0,"segs":[{"from":"C教学楼","to":"校园路口 P8","fromCode":"C-H","toCode":"P8","w":186.0},{"from":"校园路口 P8","to":"校园路口 P0","fromCode":"P8","toCode":"P0","w":210.0},{"from":"校园路口 P0","to":"38号宿舍楼","fromCode":"P0","toCode":"D38-GATE","w":260.0}]},"C-H|A-H":{"dist":304.4,"segs":[{"from":"C教学楼","to":"校园路口 P8","fromCode":"C-H","toCode":"P8","w":186.0},{"from":"校园路口 P8","to":"A教学楼","fromCode":"P8","toCode":"A-H","w":118.4}]},"C-H|B-H":{"dist":202.3,"segs":[{"from":"C教学楼","to":"校园路口 P10","fromCode":"C-H","toCode":"P10","w":68.0},{"from":"校园路口 P10","to":"B教学楼","fromCode":"P10","toCode":"B-H","w":134.3}]},"C-H|C-H":{"dist":0.0,"segs":[]},"C-H|D-H":{"dist":194.6,"segs":[{"from":"C教学楼","to":"校园路口 P10","fromCode":"C-H","toCode":"P10","w":68.0},{"from":"校园路口 P10","to":"D教学楼","fromCode":"P10","toCode":"D-H","w":126.6}]},"C-H|LIB":{"dist":213.6,"segs":[{"from":"C教学楼","to":"校园路口 P10","fromCode":"C-H","toCode":"P10","w":68.0},{"from":"校园路口 P10","to":"图书馆","fromCode":"P10","toCode":"LIB","w":145.6}]},"C-H|FIELD":{"dist":403.7,"segs":[{"from":"C教学楼","to":"校园路口 P5","fromCode":"C-H","toCode":"P5","w":328.7},{"from":"校园路口 P5","to":"操场","fromCode":"P5","toCode":"FIELD","w":75.0}]},"C-H|CANT1":{"dist":591.5,"segs":[{"from":"C教学楼","to":"校园路口 P10","fromCode":"C-H","toCode":"P10","w":68.0},{"from":"校园路口 P10","to":"校园路口 P6","fromCode":"P10","toCode":"P6","w":384.0},{"from":"校园路口 P6","to":"1食堂","fromCode":"P6","toCode":"CANT1","w":139.5}]},"C-H|CANT2":{"dist":466.2,"segs":[{"from":"C教学楼","to":"校园路口 P9","fromCode":"C-H","toCode":"P9","w":158.5},{"from":"校园路口 P9","to":"学生服务中心","fromCode":"P9","toCode":"SERVICE","w":90.0},{"from":"学生服务中心","to":"校园路口 P11","fromCode":"SERVICE","toCode":"P11","w":40.0},{"from":"校园路口 P11","to":"2食堂","fromCode":"P11","toCode":"CANT2","w":177.7}]},"C-H|CANT3":{"dist":476.9,"segs":[{"from":"C教学楼","to":"校园路口 P9","fromCode":"C-H","toCode":"P9","w":158.5},{"from":"校园路口 P9","to":"学生服务中心","fromCode":"P9","toCode":"SERVICE","w":90.0},{"from":"学生服务中心","to":"校园路口 P11","fromCode":"SERVICE","toCode":"P11","w":40.0},{"from":"校园路口 P11","to":"3食堂","fromCode":"P11","toCode":"CANT3","w":188.4}]},"C-H|GYM":{"dist":388.7,"segs":[{"from":"C教学楼","to":"校园路口 P5","fromCode":"C-H","toCode":"P5","w":328.7},{"from":"校园路口 P5","to":"体育馆","fromCode":"P5","toCode":"GYM","w":60.0}]},"C-H|SERVICE":{"dist":248.5,"segs":[{"from":"C教学楼","to":"校园路口 P9","fromCode":"C-H","toCode":"P9","w":158.5},{"from":"校园路口 P9","to":"学生服务中心","fromCode":"P9","toCode":"SERVICE","w":90.0}]},"D-H|D38-GATE":{"dist":689.1,"segs":[{"from":"D教学楼","to":"校园路口 P8","fromCode":"D-H","toCode":"P8","w":219.1},{"from":"校园路口 P8","to":"校园路口 P0","fromCode":"P8","toCode":"P0","w":210.0},{"from":"校园路口 P0","to":"38号宿舍楼","fromCode":"P0","toCode":"D38-GATE","w":260.0}]},"D-H|A-H":{"dist":337.5,"segs":[{"from":"D教学楼","to":"校园路口 P8","fromCode":"D-H","toCode":"P8","w":219.1},{"from":"校园路口 P8","to":"A教学楼","fromCode":"P8","toCode":"A-H","w":118.4}]},"D-H|B-H":{"dist":260.9,"segs":[{"from":"D教学楼","to":"校园路口 P10","fromCode":"D-H","toCode":"P10","w":126.6},{"from":"校园路口 P10","to":"B教学楼","fromCode":"P10","toCode":"B-H","w":134.3}]},"D-H|C-H":{"dist":194.6,"segs":[{"from":"D教学楼","to":"校园路口 P10","fromCode":"D-H","toCode":"P10","w":126.6},{"from":"校园路口 P10","to":"C教学楼","fromCode":"P10","toCode":"C-H","w":68.0}]},"D-H|D-H":{"dist":0.0,"segs":[]},"D-H|LIB":{"dist":258.8,"segs":[{"from":"D教学楼","to":"校园路口 P9","fromCode":"D-H","toCode":"P9","w":154.8},{"from":"校园路口 P9","to":"图书馆","fromCode":"P9","toCode":"LIB","w":104.0}]},"D-H|FIELD":{"dist":535.4,"segs":[{"from":"D教学楼","to":"校园路口 P10","fromCode":"D-H","toCode":"P10","w":126.6},{"from":"校园路口 P10","to":"校园路口 P5","fromCode":"P10","toCode":"P5","w":333.8},{"from":"校园路口 P5","to":"操场","fromCode":"P5","toCode":"FIELD","w":75.0}]},"D-H|CANT1":{"dist":650.1,"segs":[{"from":"D教学楼","to":"校园路口 P10","fromCode":"D-H","toCode":"P10","w":126.6},{"from":"校园路口 P10","to":"校园路口 P6","fromCode":"P10","toCode":"P6","w":384.0},{"from":"校园路口 P6","to":"1食堂","fromCode":"P6","toCode":"CANT1","w":139.5}]},"D-H|CANT2":{"dist":462.5,"segs":[{"from":"D教学楼","to":"校园路口 P9","fromCode":"D-H","toCode":"P9","w":154.8},{"from":"校园路口 P9","to":"学生服务中心","fromCode":"P9","toCode":"SERVICE","w":90.0},{"from":"学生服务中心","to":"校园路口 P11","fromCode":"SERVICE","toCode":"P11","w":40.0},{"from":"校园路口 P11","to":"2食堂","fromCode":"P11","toCode":"CANT2","w":177.7}]},"D-H|CANT3":{"dist":473.2,"segs":[{"from":"D教学楼","to":"校园路口 P9","fromCode":"D-H","toCode":"P9","w":154.8},{"from":"校园路口 P9","to":"学生服务中心","fromCode":"P9","toCode":"SERVICE","w":90.0},{"from":"学生服务中心","to":"校园路口 P11","fromCode":"SERVICE","toCode":"P11","w":40.0},{"from":"校园路口 P11","to":"3食堂","fromCode":"P11","toCode":"CANT3","w":188.4}]},"D-H|GYM":{"dist":520.4,"segs":[{"from":"D教学楼","to":"校园路口 P10","fromCode":"D-H","toCode":"P10","w":126.6},{"from":"校园路口 P10","to":"校园路口 P5","fromCode":"P10","toCode":"P5","w":333.8},{"from":"校园路口 P5","to":"体育馆","fromCode":"P5","toCode":"GYM","w":60.0}]},"D-H|SERVICE":{"dist":244.8,"segs":[{"from":"D教学楼","to":"校园路口 P9","fromCode":"D-H","toCode":"P9","w":154.8},{"from":"校园路口 P9","to":"学生服务中心","fromCode":"P9","toCode":"SERVICE","w":90.0}]},"LIB|D38-GATE":{"dist":532.4,"segs":[{"from":"图书馆","to":"校园路口 P8","fromCode":"LIB","toCode":"P8","w":62.4},{"from":"校园路口 P8","to":"校园路口 P0","fromCode":"P8","toCode":"P0","w":210.0},{"from":"校园路口 P0","to":"38号宿舍楼","fromCode":"P0","toCode":"D38-GATE","w":260.0}]},"LIB|A-H":{"dist":180.8,"segs":[{"from":"图书馆","to":"校园路口 P8","fromCode":"LIB","toCode":"P8","w":62.4},{"from":"校园路口 P8","to":"A教学楼","fromCode":"P8","toCode":"A-H","w":118.4}]},"LIB|B-H":{"dist":130.4,"segs":[{"from":"图书馆","to":"校园路口 P8","fromCode":"LIB","toCode":"P8","w":62.4},{"from":"校园路口 P8","to":"B教学楼","fromCode":"P8","toCode":"B-H","w":68.0}]},"LIB|C-H":{"dist":213.6,"segs":[{"from":"图书馆","to":"校园路口 P10","fromCode":"LIB","toCode":"P10","w":145.6},{"from":"校园路口 P10","to":"C教学楼","fromCode":"P10","toCode":"C-H","w":68.0}]},"LIB|D-H":{"dist":258.8,"segs":[{"from":"图书馆","to":"校园路口 P9","fromCode":"LIB","toCode":"P9","w":104.0},{"from":"校园路口 P9","to":"D教学楼","fromCode":"P9","toCode":"D-H","w":154.8}]},"LIB|LIB":{"dist":0.0,"segs":[]},"LIB|FIELD":{"dist":554.4,"segs":[{"from":"图书馆","to":"校园路口 P10","fromCode":"LIB","toCode":"P10","w":145.6},{"from":"校园路口 P10","to":"校园路口 P5","fromCode":"P10","toCode":"P5","w":333.8},{"from":"校园路口 P5","to":"操场","fromCode":"P5","toCode":"FIELD","w":75.0}]},"LIB|CANT1":{"dist":646.7,"segs":[{"from":"图书馆","to":"校园路口 P8","fromCode":"LIB","toCode":"P8","w":62.4},{"from":"校园路口 P8","to":"校园路口 P7","fromCode":"P8","toCode":"P7","w":412.8},{"from":"校园路口 P7","to":"1食堂","fromCode":"P7","toCode":"CANT1","w":171.5}]},"LIB|CANT2":{"dist":344.1,"segs":[{"from":"图书馆","to":"校园路口 P11","fromCode":"LIB","toCode":"P11","w":166.4},{"from":"校园路口 P11","to":"2食堂","fromCode":"P11","toCode":"CANT2","w":177.7}]},"LIB|CANT3":{"dist":354.8,"segs":[{"from":"图书馆","to":"校园路口 P11","fromCode":"LIB","toCode":"P11","w":166.4},{"from":"校园路口 P11","to":"3食堂","fromCode":"P11","toCode":"CANT3","w":188.4}]},"LIB|GYM":{"dist":539.4,"segs":[{"from":"图书馆","to":"校园路口 P10","fromCode":"LIB","toCode":"P10","w":145.6},{"from":"校园路口 P10","to":"校园路口 P5","fromCode":"P10","toCode":"P5","w":333.8},{"from":"校园路口 P5","to":"体育馆","fromCode":"P5","toCode":"GYM","w":60.0}]},"LIB|SERVICE":{"dist":194.0,"segs":[{"from":"图书馆","to":"校园路口 P9","fromCode":"LIB","toCode":"P9","w":104.0},{"from":"校园路口 P9","to":"学生服务中心","fromCode":"P9","toCode":"SERVICE","w":90.0}]},"FIELD|D38-GATE":{"dist":1024.3,"segs":[{"from":"操场","to":"校园路口 P5","fromCode":"FIELD","toCode":"P5","w":75.0},{"from":"校园路口 P5","to":"校园路口 P10","fromCode":"P5","toCode":"P10","w":333.8},{"from":"校园路口 P10","to":"B教学楼","fromCode":"P10","toCode":"B-H","w":134.3},{"from":"B教学楼","to":"校园路口 P0","fromCode":"B-H","toCode":"P0","w":221.2},{"from":"校园路口 P0","to":"38号宿舍楼","fromCode":"P0","toCode":"D38-GATE","w":260.0}]},"FIELD|A-H":{"dist":708.1,"segs":[{"from":"操场","to":"校园路口 P5","fromCode":"FIELD","toCode":"P5","w":75.0},{"from":"校园路口 P5","to":"C教学楼","fromCode":"P5","toCode":"C-H","w":328.7},{"from":"C教学楼","to":"校园路口 P8","fromCode":"C-H","toCode":"P8","w":186.0},{"from":"校园路口 P8","to":"A教学楼","fromCode":"P8","toCode":"A-H","w":118.4}]},"FIELD|B-H":{"dist":543.1,"segs":[{"from":"操场","to":"校园路口 P5","fromCode":"FIELD","toCode":"P5","w":75.0},{"from":"校园路口 P5","to":"校园路口 P10","fromCode":"P5","toCode":"P10","w":333.8},{"from":"校园路口 P10","to":"B教学楼","fromCode":"P10","toCode":"B-H","w":134.3}]},"FIELD|C-H":{"dist":403.7,"segs":[{"from":"操场","to":"校园路口 P5","fromCode":"FIELD","toCode":"P5","w":75.0},{"from":"校园路口 P5","to":"C教学楼","fromCode":"P5","toCode":"C-H","w":328.7}]},"FIELD|D-H":{"dist":535.4,"segs":[{"from":"操场","to":"校园路口 P5","fromCode":"FIELD","toCode":"P5","w":75.0},{"from":"校园路口 P5","to":"校园路口 P10","fromCode":"P5","toCode":"P10","w":333.8},{"from":"校园路口 P10","to":"D教学楼","fromCode":"P10","toCode":"D-H","w":126.6}]},"FIELD|LIB":{"dist":554.4,"segs":[{"from":"操场","to":"校园路口 P5","fromCode":"FIELD","toCode":"P5","w":75.0},{"from":"校园路口 P5","to":"校园路口 P10","fromCode":"P5","toCode":"P10","w":333.8},{"from":"校园路口 P10","to":"图书馆","fromCode":"P10","toCode":"LIB","w":145.6}]},"FIELD|FIELD":{"dist":0.0,"segs":[]},"FIELD|CANT1":{"dist":353.6,"segs":[{"from":"操场","to":"校园路口 P6","fromCode":"FIELD","toCode":"P6","w":214.1},{"from":"校园路口 P6","to":"1食堂","fromCode":"P6","toCode":"CANT1","w":139.5}]},"FIELD|CANT2":{"dist":869.9,"segs":[{"from":"操场","to":"校园路口 P5","fromCode":"FIELD","toCode":"P5","w":75.0},{"from":"校园路口 P5","to":"C教学楼","fromCode":"P5","toCode":"C-H","w":328.7},{"from":"C教学楼","to":"校园路口 P9","fromCode":"C-H","toCode":"P9","w":158.5},{"from":"校园路口 P9","to":"学生服务中心","fromCode":"P9","toCode":"SERVICE","w":90.0},{"from":"学生服务中心","to":"校园路口 P11","fromCode":"SERVICE","toCode":"P11","w":40.0},{"from":"校园路口 P11","to":"2食堂","fromCode":"P11","toCode":"CANT2","w":177.7}]},"FIELD|CANT3":{"dist":880.6,"segs":[{"from":"操场","to":"校园路口 P5","fromCode":"FIELD","toCode":"P5","w":75.0},{"from":"校园路口 P5","to":"C教学楼","fromCode":"P5","toCode":"C-H","w":328.7},{"from":"C教学楼","to":"校园路口 P9","fromCode":"C-H","toCode":"P9","w":158.5},{"from":"校园路口 P9","to":"学生服务中心","fromCode":"P9","toCode":"SERVICE","w":90.0},{"from":"学生服务中心","to":"校园路口 P11","fromCode":"SERVICE","toCode":"P11","w":40.0},{"from":"校园路口 P11","to":"3食堂","fromCode":"P11","toCode":"CANT3","w":188.4}]},"FIELD|GYM":{"dist":135.0,"segs":[{"from":"操场","to":"校园路口 P5","fromCode":"FIELD","toCode":"P5","w":75.0},{"from":"校园路口 P5","to":"体育馆","fromCode":"P5","toCode":"GYM","w":60.0}]},"FIELD|SERVICE":{"dist":652.2,"segs":[{"from":"操场","to":"校园路口 P5","fromCode":"FIELD","toCode":"P5","w":75.0},{"from":"校园路口 P5","to":"C教学楼","fromCode":"P5","toCode":"C-H","w":328.7},{"from":"C教学楼","to":"校园路口 P9","fromCode":"C-H","toCode":"P9","w":158.5},{"from":"校园路口 P9","to":"学生服务中心","fromCode":"P9","toCode":"SERVICE","w":90.0}]},"CANT1|D38-GATE":{"dist":793.5,"segs":[{"from":"1食堂","to":"校园路口 P7","fromCode":"CANT1","toCode":"P7","w":171.5},{"from":"校园路口 P7","to":"校园路口 P0","fromCode":"P7","toCode":"P0","w":362.0},{"from":"校园路口 P0","to":"38号宿舍楼","fromCode":"P0","toCode":"D38-GATE","w":260.0}]},"CANT1|A-H":{"dist":702.7,"segs":[{"from":"1食堂","to":"校园路口 P7","fromCode":"CANT1","toCode":"P7","w":171.5},{"from":"校园路口 P7","to":"校园路口 P8","fromCode":"P7","toCode":"P8","w":412.8},{"from":"校园路口 P8","to":"A教学楼","fromCode":"P8","toCode":"A-H","w":118.4}]},"CANT1|B-H":{"dist":652.3,"segs":[{"from":"1食堂","to":"校园路口 P7","fromCode":"CANT1","toCode":"P7","w":171.5},{"from":"校园路口 P7","to":"校园路口 P8","fromCode":"P7","toCode":"P8","w":412.8},{"from":"校园路口 P8","to":"B教学楼","fromCode":"P8","toCode":"B-H","w":68.0}]},"CANT1|C-H":{"dist":591.5,"segs":[{"from":"1食堂","to":"校园路口 P6","fromCode":"CANT1","toCode":"P6","w":139.5},{"from":"校园路口 P6","to":"校园路口 P10","fromCode":"P6","toCode":"P10","w":384.0},{"from":"校园路口 P10","to":"C教学楼","fromCode":"P10","toCode":"C-H","w":68.0}]},"CANT1|D-H":{"dist":650.1,"segs":[{"from":"1食堂","to":"校园路口 P6","fromCode":"CANT1","toCode":"P6","w":139.5},{"from":"校园路口 P6","to":"校园路口 P10","fromCode":"P6","toCode":"P10","w":384.0},{"from":"校园路口 P10","to":"D教学楼","fromCode":"P10","toCode":"D-H","w":126.6}]},"CANT1|LIB":{"dist":646.7,"segs":[{"from":"1食堂","to":"校园路口 P7","fromCode":"CANT1","toCode":"P7","w":171.5},{"from":"校园路口 P7","to":"校园路口 P8","fromCode":"P7","toCode":"P8","w":412.8},{"from":"校园路口 P8","to":"图书馆","fromCode":"P8","toCode":"LIB","w":62.4}]},"CANT1|FIELD":{"dist":353.6,"segs":[{"from":"1食堂","to":"校园路口 P6","fromCode":"CANT1","toCode":"P6","w":139.5},{"from":"校园路口 P6","to":"操场","fromCode":"P6","toCode":"FIELD","w":214.1}]},"CANT1|CANT1":{"dist":0.0,"segs":[]},"CANT1|CANT2":{"dist":980.7,"segs":[{"from":"1食堂","to":"校园路口 P7","fromCode":"CANT1","toCode":"P7","w":171.5},{"from":"校园路口 P7","to":"校园路口 P8","fromCode":"P7","toCode":"P8","w":412.8},{"from":"校园路口 P8","to":"校园路口 P11","fromCode":"P8","toCode":"P11","w":218.7},{"from":"校园路口 P11","to":"2食堂","fromCode":"P11","toCode":"CANT2","w":177.7}]},"CANT1|CANT3":{"dist":991.4,"segs":[{"from":"1食堂","to":"校园路口 P7","fromCode":"CANT1","toCode":"P7","w":171.5},{"from":"校园路口 P7","to":"校园路口 P8","fromCode":"P7","toCode":"P8","w":412.8},{"from":"校园路口 P8","to":"校园路口 P11","fromCode":"P8","toCode":"P11","w":218.7},{"from":"校园路口 P11","to":"3食堂","fromCode":"P11","toCode":"CANT3","w":188.4}]},"CANT1|GYM":{"dist":289.5,"segs":[{"from":"1食堂","to":"校园路口 P6","fromCode":"CANT1","toCode":"P6","w":139.5},{"from":"校园路口 P6","to":"体育馆","fromCode":"P6","toCode":"GYM","w":150.0}]},"CANT1|SERVICE":{"dist":833.7,"segs":[{"from":"1食堂","to":"校园路口 P6","fromCode":"CANT1","toCode":"P6","w":139.5},{"from":"校园路口 P6","to":"校园路口 P10","fromCode":"P6","toCode":"P10","w":384.0},{"from":"校园路口 P10","to":"校园路口 P9","fromCode":"P10","toCode":"P9","w":220.2},{"from":"校园路口 P9","to":"学生服务中心","fromCode":"P9","toCode":"SERVICE","w":90.0}]},"CANT2|D38-GATE":{"dist":233.8,"segs":[{"from":"2食堂","to":"校园路口 P1","fromCode":"CANT2","toCode":"P1","w":88.2},{"from":"校园路口 P1","to":"38号宿舍楼","fromCode":"P1","toCode":"D38-GATE","w":145.6}]},"CANT2|A-H":{"dist":366.3,"segs":[{"from":"2食堂","to":"校园路口 P11","fromCode":"CANT2","toCode":"P11","w":177.7},{"from":"校园路口 P11","to":"A教学楼","fromCode":"P11","toCode":"A-H","w":188.6}]},"CANT2|B-H":{"dist":464.4,"segs":[{"from":"2食堂","to":"校园路口 P11","fromCode":"CANT2","toCode":"P11","w":177.7},{"from":"校园路口 P11","to":"校园路口 P8","fromCode":"P11","toCode":"P8","w":218.7},{"from":"校园路口 P8","to":"B教学楼","fromCode":"P8","toCode":"B-H","w":68.0}]},"CANT2|C-H":{"dist":466.2,"segs":[{"from":"2食堂","to":"校园路口 P11","fromCode":"CANT2","toCode":"P11","w":177.7},{"from":"校园路口 P11","to":"学生服务中心","fromCode":"P11","toCode":"SERVICE","w":40.0},{"from":"学生服务中心","to":"校园路口 P9","fromCode":"SERVICE","toCode":"P9","w":90.0},{"from":"校园路口 P9","to":"C教学楼","fromCode":"P9","toCode":"C-H","w":158.5}]},"CANT2|D-H":{"dist":462.5,"segs":[{"from":"2食堂","to":"校园路口 P11","fromCode":"CANT2","toCode":"P11","w":177.7},{"from":"校园路口 P11","to":"学生服务中心","fromCode":"P11","toCode":"SERVICE","w":40.0},{"from":"学生服务中心","to":"校园路口 P9","fromCode":"SERVICE","toCode":"P9","w":90.0},{"from":"校园路口 P9","to":"D教学楼","fromCode":"P9","toCode":"D-H","w":154.8}]},"CANT2|LIB":{"dist":344.1,"segs":[{"from":"2食堂","to":"校园路口 P11","fromCode":"CANT2","toCode":"P11","w":177.7},{"from":"校园路口 P11","to":"图书馆","fromCode":"P11","toCode":"LIB","w":166.4}]},"CANT2|FIELD":{"dist":869.9,"segs":[{"from":"2食堂","to":"校园路口 P11","fromCode":"CANT2","toCode":"P11","w":177.7},{"from":"校园路口 P11","to":"学生服务中心","fromCode":"P11","toCode":"SERVICE","w":40.0},{"from":"学生服务中心","to":"校园路口 P9","fromCode":"SERVICE","toCode":"P9","w":90.0},{"from":"校园路口 P9","to":"C教学楼","fromCode":"P9","toCode":"C-H","w":158.5},{"from":"C教学楼","to":"校园路口 P5","fromCode":"C-H","toCode":"P5","w":328.7},{"from":"校园路口 P5","to":"操场","fromCode":"P5","toCode":"FIELD","w":75.0}]},"CANT2|CANT1":{"dist":980.7,"segs":[{"from":"2食堂","to":"校园路口 P11","fromCode":"CANT2","toCode":"P11","w":177.7},{"from":"校园路口 P11","to":"校园路口 P8","fromCode":"P11","toCode":"P8","w":218.7},{"from":"校园路口 P8","to":"校园路口 P7","fromCode":"P8","toCode":"P7","w":412.8},{"from":"校园路口 P7","to":"1食堂","fromCode":"P7","toCode":"CANT1","w":171.5}]},"CANT2|CANT2":{"dist":0.0,"segs":[]},"CANT2|CANT3":{"dist":366.1,"segs":[{"from":"2食堂","to":"校园路口 P11","fromCode":"CANT2","toCode":"P11","w":177.7},{"from":"校园路口 P11","to":"3食堂","fromCode":"P11","toCode":"CANT3","w":188.4}]},"CANT2|GYM":{"dist":854.9,"segs":[{"from":"2食堂","to":"校园路口 P11","fromCode":"CANT2","toCode":"P11","w":177.7},{"from":"校园路口 P11","to":"学生服务中心","fromCode":"P11","toCode":"SERVICE","w":40.0},{"from":"学生服务中心","to":"校园路口 P9","fromCode":"SERVICE","toCode":"P9","w":90.0},{"from":"校园路口 P9","to":"C教学楼","fromCode":"P9","toCode":"C-H","w":158.5},{"from":"C教学楼","to":"校园路口 P5","fromCode":"C-H","toCode":"P5","w":328.7},{"from":"校园路口 P5","to":"体育馆","fromCode":"P5","toCode":"GYM","w":60.0}]},"CANT2|SERVICE":{"dist":217.7,"segs":[{"from":"2食堂","to":"校园路口 P11","fromCode":"CANT2","toCode":"P11","w":177.7},{"from":"校园路口 P11","to":"学生服务中心","fromCode":"P11","toCode":"SERVICE","w":40.0}]},"CANT3|D38-GATE":{"dist":599.9,"segs":[{"from":"3食堂","to":"校园路口 P2","fromCode":"CANT3","toCode":"P2","w":106.1},{"from":"校园路口 P2","to":"校园路口 P1","fromCode":"P2","toCode":"P1","w":348.2},{"from":"校园路口 P1","to":"38号宿舍楼","fromCode":"P1","toCode":"D38-GATE","w":145.6}]},"CANT3|A-H":{"dist":377.0,"segs":[{"from":"3食堂","to":"校园路口 P11","fromCode":"CANT3","toCode":"P11","w":188.4},{"from":"校园路口 P11","to":"A教学楼","fromCode":"P11","toCode":"A-H","w":188.6}]},"CANT3|B-H":{"dist":475.1,"segs":[{"from":"3食堂","to":"校园路口 P11","fromCode":"CANT3","toCode":"P11","w":188.4},{"from":"校园路口 P11","to":"校园路口 P8","fromCode":"P11","toCode":"P8","w":218.7},{"from":"校园路口 P8","to":"B教学楼","fromCode":"P8","toCode":"B-H","w":68.0}]},"CANT3|C-H":{"dist":476.9,"segs":[{"from":"3食堂","to":"校园路口 P11","fromCode":"CANT3","toCode":"P11","w":188.4},{"from":"校园路口 P11","to":"学生服务中心","fromCode":"P11","toCode":"SERVICE","w":40.0},{"from":"学生服务中心","to":"校园路口 P9","fromCode":"SERVICE","toCode":"P9","w":90.0},{"from":"校园路口 P9","to":"C教学楼","fromCode":"P9","toCode":"C-H","w":158.5}]},"CANT3|D-H":{"dist":473.2,"segs":[{"from":"3食堂","to":"校园路口 P11","fromCode":"CANT3","toCode":"P11","w":188.4},{"from":"校园路口 P11","to":"学生服务中心","fromCode":"P11","toCode":"SERVICE","w":40.0},{"from":"学生服务中心","to":"校园路口 P9","fromCode":"SERVICE","toCode":"P9","w":90.0},{"from":"校园路口 P9","to":"D教学楼","fromCode":"P9","toCode":"D-H","w":154.8}]},"CANT3|LIB":{"dist":354.8,"segs":[{"from":"3食堂","to":"校园路口 P11","fromCode":"CANT3","toCode":"P11","w":188.4},{"from":"校园路口 P11","to":"图书馆","fromCode":"P11","toCode":"LIB","w":166.4}]},"CANT3|FIELD":{"dist":880.6,"segs":[{"from":"3食堂","to":"校园路口 P11","fromCode":"CANT3","toCode":"P11","w":188.4},{"from":"校园路口 P11","to":"学生服务中心","fromCode":"P11","toCode":"SERVICE","w":40.0},{"from":"学生服务中心","to":"校园路口 P9","fromCode":"SERVICE","toCode":"P9","w":90.0},{"from":"校园路口 P9","to":"C教学楼","fromCode":"P9","toCode":"C-H","w":158.5},{"from":"C教学楼","to":"校园路口 P5","fromCode":"C-H","toCode":"P5","w":328.7},{"from":"校园路口 P5","to":"操场","fromCode":"P5","toCode":"FIELD","w":75.0}]},"CANT3|CANT1":{"dist":991.4,"segs":[{"from":"3食堂","to":"校园路口 P11","fromCode":"CANT3","toCode":"P11","w":188.4},{"from":"校园路口 P11","to":"校园路口 P8","fromCode":"P11","toCode":"P8","w":218.7},{"from":"校园路口 P8","to":"校园路口 P7","fromCode":"P8","toCode":"P7","w":412.8},{"from":"校园路口 P7","to":"1食堂","fromCode":"P7","toCode":"CANT1","w":171.5}]},"CANT3|CANT2":{"dist":366.1,"segs":[{"from":"3食堂","to":"校园路口 P11","fromCode":"CANT3","toCode":"P11","w":188.4},{"from":"校园路口 P11","to":"2食堂","fromCode":"P11","toCode":"CANT2","w":177.7}]},"CANT3|CANT3":{"dist":0.0,"segs":[]},"CANT3|GYM":{"dist":865.6,"segs":[{"from":"3食堂","to":"校园路口 P11","fromCode":"CANT3","toCode":"P11","w":188.4},{"from":"校园路口 P11","to":"学生服务中心","fromCode":"P11","toCode":"SERVICE","w":40.0},{"from":"学生服务中心","to":"校园路口 P9","fromCode":"SERVICE","toCode":"P9","w":90.0},{"from":"校园路口 P9","to":"C教学楼","fromCode":"P9","toCode":"C-H","w":158.5},{"from":"C教学楼","to":"校园路口 P5","fromCode":"C-H","toCode":"P5","w":328.7},{"from":"校园路口 P5","to":"体育馆","fromCode":"P5","toCode":"GYM","w":60.0}]},"CANT3|SERVICE":{"dist":228.4,"segs":[{"from":"3食堂","to":"校园路口 P11","fromCode":"CANT3","toCode":"P11","w":188.4},{"from":"校园路口 P11","to":"学生服务中心","fromCode":"P11","toCode":"SERVICE","w":40.0}]},"GYM|D38-GATE":{"dist":1009.3,"segs":[{"from":"体育馆","to":"校园路口 P5","fromCode":"GYM","toCode":"P5","w":60.0},{"from":"校园路口 P5","to":"校园路口 P10","fromCode":"P5","toCode":"P10","w":333.8},{"from":"校园路口 P10","to":"B教学楼","fromCode":"P10","toCode":"B-H","w":134.3},{"from":"B教学楼","to":"校园路口 P0","fromCode":"B-H","toCode":"P0","w":221.2},{"from":"校园路口 P0","to":"38号宿舍楼","fromCode":"P0","toCode":"D38-GATE","w":260.0}]},"GYM|A-H":{"dist":693.1,"segs":[{"from":"体育馆","to":"校园路口 P5","fromCode":"GYM","toCode":"P5","w":60.0},{"from":"校园路口 P5","to":"C教学楼","fromCode":"P5","toCode":"C-H","w":328.7},{"from":"C教学楼","to":"校园路口 P8","fromCode":"C-H","toCode":"P8","w":186.0},{"from":"校园路口 P8","to":"A教学楼","fromCode":"P8","toCode":"A-H","w":118.4}]},"GYM|B-H":{"dist":528.1,"segs":[{"from":"体育馆","to":"校园路口 P5","fromCode":"GYM","toCode":"P5","w":60.0},{"from":"校园路口 P5","to":"校园路口 P10","fromCode":"P5","toCode":"P10","w":333.8},{"from":"校园路口 P10","to":"B教学楼","fromCode":"P10","toCode":"B-H","w":134.3}]},"GYM|C-H":{"dist":388.7,"segs":[{"from":"体育馆","to":"校园路口 P5","fromCode":"GYM","toCode":"P5","w":60.0},{"from":"校园路口 P5","to":"C教学楼","fromCode":"P5","toCode":"C-H","w":328.7}]},"GYM|D-H":{"dist":520.4,"segs":[{"from":"体育馆","to":"校园路口 P5","fromCode":"GYM","toCode":"P5","w":60.0},{"from":"校园路口 P5","to":"校园路口 P10","fromCode":"P5","toCode":"P10","w":333.8},{"from":"校园路口 P10","to":"D教学楼","fromCode":"P10","toCode":"D-H","w":126.6}]},"GYM|LIB":{"dist":539.4,"segs":[{"from":"体育馆","to":"校园路口 P5","fromCode":"GYM","toCode":"P5","w":60.0},{"from":"校园路口 P5","to":"校园路口 P10","fromCode":"P5","toCode":"P10","w":333.8},{"from":"校园路口 P10","to":"图书馆","fromCode":"P10","toCode":"LIB","w":145.6}]},"GYM|FIELD":{"dist":135.0,"segs":[{"from":"体育馆","to":"校园路口 P5","fromCode":"GYM","toCode":"P5","w":60.0},{"from":"校园路口 P5","to":"操场","fromCode":"P5","toCode":"FIELD","w":75.0}]},"GYM|CANT1":{"dist":289.5,"segs":[{"from":"体育馆","to":"校园路口 P6","fromCode":"GYM","toCode":"P6","w":150.0},{"from":"校园路口 P6","to":"1食堂","fromCode":"P6","toCode":"CANT1","w":139.5}]},"GYM|CANT2":{"dist":854.9,"segs":[{"from":"体育馆","to":"校园路口 P5","fromCode":"GYM","toCode":"P5","w":60.0},{"from":"校园路口 P5","to":"C教学楼","fromCode":"P5","toCode":"C-H","w":328.7},{"from":"C教学楼","to":"校园路口 P9","fromCode":"C-H","toCode":"P9","w":158.5},{"from":"校园路口 P9","to":"学生服务中心","fromCode":"P9","toCode":"SERVICE","w":90.0},{"from":"学生服务中心","to":"校园路口 P11","fromCode":"SERVICE","toCode":"P11","w":40.0},{"from":"校园路口 P11","to":"2食堂","fromCode":"P11","toCode":"CANT2","w":177.7}]},"GYM|CANT3":{"dist":865.6,"segs":[{"from":"体育馆","to":"校园路口 P5","fromCode":"GYM","toCode":"P5","w":60.0},{"from":"校园路口 P5","to":"C教学楼","fromCode":"P5","toCode":"C-H","w":328.7},{"from":"C教学楼","to":"校园路口 P9","fromCode":"C-H","toCode":"P9","w":158.5},{"from":"校园路口 P9","to":"学生服务中心","fromCode":"P9","toCode":"SERVICE","w":90.0},{"from":"学生服务中心","to":"校园路口 P11","fromCode":"SERVICE","toCode":"P11","w":40.0},{"from":"校园路口 P11","to":"3食堂","fromCode":"P11","toCode":"CANT3","w":188.4}]},"GYM|GYM":{"dist":0.0,"segs":[]},"GYM|SERVICE":{"dist":637.2,"segs":[{"from":"体育馆","to":"校园路口 P5","fromCode":"GYM","toCode":"P5","w":60.0},{"from":"校园路口 P5","to":"C教学楼","fromCode":"P5","toCode":"C-H","w":328.7},{"from":"C教学楼","to":"校园路口 P9","fromCode":"C-H","toCode":"P9","w":158.5},{"from":"校园路口 P9","to":"学生服务中心","fromCode":"P9","toCode":"SERVICE","w":90.0}]},"SERVICE|D38-GATE":{"dist":451.5,"segs":[{"from":"学生服务中心","to":"校园路口 P11","fromCode":"SERVICE","toCode":"P11","w":40.0},{"from":"校园路口 P11","to":"2食堂","fromCode":"P11","toCode":"CANT2","w":177.7},{"from":"2食堂","to":"校园路口 P1","fromCode":"CANT2","toCode":"P1","w":88.2},{"from":"校园路口 P1","to":"38号宿舍楼","fromCode":"P1","toCode":"D38-GATE","w":145.6}]},"SERVICE|A-H":{"dist":228.6,"segs":[{"from":"学生服务中心","to":"校园路口 P11","fromCode":"SERVICE","toCode":"P11","w":40.0},{"from":"校园路口 P11","to":"A教学楼","fromCode":"P11","toCode":"A-H","w":188.6}]},"SERVICE|B-H":{"dist":324.4,"segs":[{"from":"学生服务中心","to":"校园路口 P9","fromCode":"SERVICE","toCode":"P9","w":90.0},{"from":"校园路口 P9","to":"图书馆","fromCode":"P9","toCode":"LIB","w":104.0},{"from":"图书馆","to":"校园路口 P8","fromCode":"LIB","toCode":"P8","w":62.4},{"from":"校园路口 P8","to":"B教学楼","fromCode":"P8","toCode":"B-H","w":68.0}]},"SERVICE|C-H":{"dist":248.5,"segs":[{"from":"学生服务中心","to":"校园路口 P9","fromCode":"SERVICE","toCode":"P9","w":90.0},{"from":"校园路口 P9","to":"C教学楼","fromCode":"P9","toCode":"C-H","w":158.5}]},"SERVICE|D-H":{"dist":244.8,"segs":[{"from":"学生服务中心","to":"校园路口 P9","fromCode":"SERVICE","toCode":"P9","w":90.0},{"from":"校园路口 P9","to":"D教学楼","fromCode":"P9","toCode":"D-H","w":154.8}]},"SERVICE|LIB":{"dist":194.0,"segs":[{"from":"学生服务中心","to":"校园路口 P9","fromCode":"SERVICE","toCode":"P9","w":90.0},{"from":"校园路口 P9","to":"图书馆","fromCode":"P9","toCode":"LIB","w":104.0}]},"SERVICE|FIELD":{"dist":652.2,"segs":[{"from":"学生服务中心","to":"校园路口 P9","fromCode":"SERVICE","toCode":"P9","w":90.0},{"from":"校园路口 P9","to":"C教学楼","fromCode":"P9","toCode":"C-H","w":158.5},{"from":"C教学楼","to":"校园路口 P5","fromCode":"C-H","toCode":"P5","w":328.7},{"from":"校园路口 P5","to":"操场","fromCode":"P5","toCode":"FIELD","w":75.0}]},"SERVICE|CANT1":{"dist":833.7,"segs":[{"from":"学生服务中心","to":"校园路口 P9","fromCode":"SERVICE","toCode":"P9","w":90.0},{"from":"校园路口 P9","to":"校园路口 P10","fromCode":"P9","toCode":"P10","w":220.2},{"from":"校园路口 P10","to":"校园路口 P6","fromCode":"P10","toCode":"P6","w":384.0},{"from":"校园路口 P6","to":"1食堂","fromCode":"P6","toCode":"CANT1","w":139.5}]},"SERVICE|CANT2":{"dist":217.7,"segs":[{"from":"学生服务中心","to":"校园路口 P11","fromCode":"SERVICE","toCode":"P11","w":40.0},{"from":"校园路口 P11","to":"2食堂","fromCode":"P11","toCode":"CANT2","w":177.7}]},"SERVICE|CANT3":{"dist":228.4,"segs":[{"from":"学生服务中心","to":"校园路口 P11","fromCode":"SERVICE","toCode":"P11","w":40.0},{"from":"校园路口 P11","to":"3食堂","fromCode":"P11","toCode":"CANT3","w":188.4}]},"SERVICE|GYM":{"dist":637.2,"segs":[{"from":"学生服务中心","to":"校园路口 P9","fromCode":"SERVICE","toCode":"P9","w":90.0},{"from":"校园路口 P9","to":"C教学楼","fromCode":"P9","toCode":"C-H","w":158.5},{"from":"C教学楼","to":"校园路口 P5","fromCode":"C-H","toCode":"P5","w":328.7},{"from":"校园路口 P5","to":"体育馆","fromCode":"P5","toCode":"GYM","w":60.0}]},"SERVICE|SERVICE":{"dist":0.0,"segs":[]}},"coord":{"P0":[50.0,4.0],"P1":[78.0,8.0],"P2":[94.0,30.0],"P3":[78.0,52.0],"P4":[50.0,56.0],"P5":[22.0,52.0],"P6":[6.0,30.0],"P7":[22.0,8.0],"P8":[50.0,24.0],"P9":[50.0,40.0],"P10":[36.0,30.0],"P11":[66.0,30.0],"D38-GATE":[64.0,8.0],"A-H":[56.0,20.0],"B-H":[44.0,20.0],"C-H":[38.0,30.0],"D-H":[40.0,38.0],"LIB":[50.0,30.0],"FIELD":[16.0,48.0],"CANT1":[18.0,24.0],"CANT2":[72.0,14.0],"CANT3":[84.0,28.0],"D38-1-C":[64.0,8.0],"D38-1-R01":[64.0,8.0],"D38-1-R02":[64.0,8.0],"D38-1-R03":[64.0,8.0],"D38-1-R04":[64.0,8.0],"D38-1-R05":[64.0,8.0],"D38-1-R06":[64.0,8.0],"D38-1-E":[64.0,8.0],"D38-1-S":[64.0,8.0],"D38-2-C":[64.0,8.0],"D38-2-R01":[64.0,8.0],"D38-2-R02":[64.0,8.0],"D38-2-R03":[64.0,8.0],"D38-2-R04":[64.0,8.0],"D38-2-R05":[64.0,8.0],"D38-2-R06":[64.0,8.0],"D38-2-E":[64.0,8.0],"D38-2-S":[64.0,8.0],"D38-3-C":[64.0,8.0],"D38-3-R01":[64.0,8.0],"D38-3-R02":[64.0,8.0],"D38-3-R03":[64.0,8.0],"D38-3-R04":[64.0,8.0],"D38-3-R05":[64.0,8.0],"D38-3-R06":[64.0,8.0],"D38-3-E":[64.0,8.0],"D38-3-S":[64.0,8.0],"D38-4-C":[64.0,8.0],"D38-4-R01":[64.0,8.0],"D38-4-R02":[64.0,8.0],"D38-4-R03":[64.0,8.0],"D38-4-R04":[64.0,8.0],"D38-4-R05":[64.0,8.0],"D38-4-R06":[64.0,8.0],"D38-4-E":[64.0,8.0],"D38-4-S":[64.0,8.0],"D38-5-C":[64.0,8.0],"D38-5-R01":[64.0,8.0],"D38-5-R02":[64.0,8.0],"D38-5-R03":[64.0,8.0],"D38-5-R04":[64.0,8.0],"D38-5-R05":[64.0,8.0],"D38-5-R06":[64.0,8.0],"D38-5-E":[64.0,8.0],"D38-5-S":[64.0,8.0],"D38-6-C":[64.0,8.0],"D38-6-R01":[64.0,8.0],"D38-6-R02":[64.0,8.0],"D38-6-R03":[64.0,8.0],"D38-6-R04":[64.0,8.0],"D38-6-R05":[64.0,8.0],"D38-6-R06":[64.0,8.0],"D38-6-E":[64.0,8.0],"D38-6-S":[64.0,8.0],"A-E":[59.0,20.0],"A-W":[53.0,20.0],"A-S":[56.0,23.0],"A-N":[56.0,17.0],"A-1-E":[56.0,20.0],"A-1-C":[56.0,20.0],"A-1-R01":[56.0,20.0],"A-1-R02":[56.0,20.0],"A-1-R03":[56.0,20.0],"A-1-R04":[56.0,20.0],"A-1-R05":[56.0,20.0],"A-1-R06":[56.0,20.0],"A-2-E":[56.0,20.0],"A-2-C":[56.0,20.0],"A-2-R01":[56.0,20.0],"A-2-R02":[56.0,20.0],"A-2-R03":[56.0,20.0],"A-2-R04":[56.0,20.0],"A-2-R05":[56.0,20.0],"A-2-R06":[56.0,20.0],"A-3-E":[56.0,20.0],"A-3-C":[56.0,20.0],"A-3-R01":[56.0,20.0],"A-3-R02":[56.0,20.0],"A-3-R03":[56.0,20.0],"A-3-R04":[56.0,20.0],"A-3-R05":[56.0,20.0],"A-3-R06":[56.0,20.0],"A-4-E":[56.0,20.0],"A-4-C":[56.0,20.0],"A-4-R01":[56.0,20.0],"A-4-R02":[56.0,20.0],"A-4-R03":[56.0,20.0],"A-4-R04":[56.0,20.0],"A-4-R05":[56.0,20.0],"A-4-R06":[56.0,20.0],"A-5-E":[56.0,20.0],"A-5-C":[56.0,20.0],"A-5-R01":[56.0,20.0],"A-5-R02":[56.0,20.0],"A-5-R03":[56.0,20.0],"A-5-R04":[56.0,20.0],"A-5-R05":[56.0,20.0],"A-5-R06":[56.0,20.0],"B-E":[47.0,20.0],"B-W":[41.0,20.0],"B-S":[44.0,23.0],"B-N":[44.0,17.0],"B-1-E":[44.0,20.0],"B-1-C":[44.0,20.0],"B-1-R01":[44.0,20.0],"B-1-R02":[44.0,20.0],"B-1-R03":[44.0,20.0],"B-1-R04":[44.0,20.0],"B-1-R05":[44.0,20.0],"B-1-R06":[44.0,20.0],"B-2-E":[44.0,20.0],"B-2-C":[44.0,20.0],"B-2-R01":[44.0,20.0],"B-2-R02":[44.0,20.0],"B-2-R03":[44.0,20.0],"B-2-R04":[44.0,20.0],"B-2-R05":[44.0,20.0],"B-2-R06":[44.0,20.0],"B-3-E":[44.0,20.0],"B-3-C":[44.0,20.0],"B-3-R01":[44.0,20.0],"B-3-R02":[44.0,20.0],"B-3-R03":[44.0,20.0],"B-3-R04":[44.0,20.0],"B-3-R05":[44.0,20.0],"B-3-R06":[44.0,20.0],"B-4-E":[44.0,20.0],"B-4-C":[44.0,20.0],"B-4-R01":[44.0,20.0],"B-4-R02":[44.0,20.0],"B-4-R03":[44.0,20.0],"B-4-R04":[44.0,20.0],"B-4-R05":[44.0,20.0],"B-4-R06":[44.0,20.0],"B-5-E":[44.0,20.0],"B-5-C":[44.0,20.0],"B-5-R01":[44.0,20.0],"B-5-R02":[44.0,20.0],"B-5-R03":[44.0,20.0],"B-5-R04":[44.0,20.0],"B-5-R05":[44.0,20.0],"B-5-R06":[44.0,20.0],"C-E":[41.0,30.0],"C-W":[35.0,30.0],"C-S":[38.0,33.0],"C-N":[38.0,27.0],"C-1-E":[38.0,30.0],"C-1-C":[38.0,30.0],"C-1-R01":[38.0,30.0],"C-1-R02":[38.0,30.0],"C-1-R03":[38.0,30.0],"C-1-R04":[38.0,30.0],"C-1-R05":[38.0,30.0],"C-1-R06":[38.0,30.0],"C-2-E":[38.0,30.0],"C-2-C":[38.0,30.0],"C-2-R01":[38.0,30.0],"C-2-R02":[38.0,30.0],"C-2-R03":[38.0,30.0],"C-2-R04":[38.0,30.0],"C-2-R05":[38.0,30.0],"C-2-R06":[38.0,30.0],"C-3-E":[38.0,30.0],"C-3-C":[38.0,30.0],"C-3-R01":[38.0,30.0],"C-3-R02":[38.0,30.0],"C-3-R03":[38.0,30.0],"C-3-R04":[38.0,30.0],"C-3-R05":[38.0,30.0],"C-3-R06":[38.0,30.0],"C-4-E":[38.0,30.0],"C-4-C":[38.0,30.0],"C-4-R01":[38.0,30.0],"C-4-R02":[38.0,30.0],"C-4-R03":[38.0,30.0],"C-4-R04":[38.0,30.0],"C-4-R05":[38.0,30.0],"C-4-R06":[38.0,30.0],"C-5-E":[38.0,30.0],"C-5-C":[38.0,30.0],"C-5-R01":[38.0,30.0],"C-5-R02":[38.0,30.0],"C-5-R03":[38.0,30.0],"C-5-R04":[38.0,30.0],"C-5-R05":[38.0,30.0],"C-5-R06":[38.0,30.0],"D-E":[43.0,38.0],"D-W":[37.0,38.0],"D-S":[40.0,41.0],"D-N":[40.0,35.0],"D-1-E":[40.0,38.0],"D-1-C":[40.0,38.0],"D-1-R01":[40.0,38.0],"D-1-R02":[40.0,38.0],"D-1-R03":[40.0,38.0],"D-1-R04":[40.0,38.0],"D-1-R05":[40.0,38.0],"D-1-R06":[40.0,38.0],"D-2-E":[40.0,38.0],"D-2-C":[40.0,38.0],"D-2-R01":[40.0,38.0],"D-2-R02":[40.0,38.0],"D-2-R03":[40.0,38.0],"D-2-R04":[40.0,38.0],"D-2-R05":[40.0,38.0],"D-2-R06":[40.0,38.0],"D-3-E":[40.0,38.0],"D-3-C":[40.0,38.0],"D-3-R01":[40.0,38.0],"D-3-R02":[40.0,38.0],"D-3-R03":[40.0,38.0],"D-3-R04":[40.0,38.0],"D-3-R05":[40.0,38.0],"D-3-R06":[40.0,38.0],"D-4-E":[40.0,38.0],"D-4-C":[40.0,38.0],"D-4-R01":[40.0,38.0],"D-4-R02":[40.0,38.0],"D-4-R03":[40.0,38.0],"D-4-R04":[40.0,38.0],"D-4-R05":[40.0,38.0],"D-4-R06":[40.0,38.0],"D-5-E":[40.0,38.0],"D-5-C":[40.0,38.0],"D-5-R01":[40.0,38.0],"D-5-R02":[40.0,38.0],"D-5-R03":[40.0,38.0],"D-5-R04":[40.0,38.0],"D-5-R05":[40.0,38.0],"D-5-R06":[40.0,38.0],"GYM":[24.0,50.0],"SERVICE":[66.0,28.0]},"bounds":{"x":100.0,"y":60.0}};
+const SVGNS = "http://www.w3.org/2000/svg";
+// 与 C++ 版同一坐标域、同一比例系数：x/y 等比，不产生拉伸
+const S = 8.4;
+const PX = x => 80 + x * S;
+const PY = y => 80 + y * S;
+const svg = document.getElementById("map");
+
+function el(tag, attrs) {
+  const e = document.createElementNS(SVGNS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  return e;
+}
+
+// 画布背景网格（0~100 x 0~60）
+const grid = el("g", { opacity: ".5" });
+for (let i = 0; i <= 10; i++) {
+  grid.appendChild(el("line", { x1: PX(i*10), y1: PY(0), x2: PX(i*10), y2: PY(60), stroke: "#eaf1f8", "stroke-width": 1 }));
+}
+for (let j = 0; j <= 6; j++) {
+  grid.appendChild(el("line", { x1: PX(0), y1: PY(j*10), x2: PX(100), y2: PY(j*10), stroke: "#eaf1f8", "stroke-width": 1 }));
+}
+svg.appendChild(grid);
+
+// 校区边界 + 四至 + 西侧水系（与 ASCII 示意图一致）
+const gB = el("g", {});
+gB.appendChild(el("rect", { x: PX(0), y: PY(0), width: PX(100)-PX(0), height: PY(60)-PY(0),
+  fill: "#f7fcff", stroke: "#bcd8ee", "stroke-width": 2, rx: 10 }));
+gB.appendChild(el("rect", { x: 52, y: 92, width: 22, height: 480, fill: "#bfe3f5", opacity: ".7", rx: 11 }));
+const wtext = el("text", { x: 34, y: 332, "text-anchor": "middle", "font-size": 12,
+  fill: "#5b94b8", transform: "rotate(-90 34 332)" });
+wtext.textContent = "西侧水系";
+gB.appendChild(wtext);
+function gate(x, y, label, anchor) {
+  gB.appendChild(el("circle", { cx: x, cy: y, r: 5, fill: "#e2554e" }));
+  const t = el("text", { x: x, y: y - 12, "text-anchor": anchor, "font-size": 12.5,
+    fill: "#a03b36", "font-weight": 700 });
+  t.textContent = label;
+  gB.appendChild(t);
+}
+gate(PX(50), PY(0),  "北门(3号门)", "middle");
+gate(PX(50), PY(60), "南门(1号门)", "middle");
+gate(PX(100), PY(30), "东门(2号门)", "end");
+gate(PX(0),  PY(30), "西门", "end");
+svg.appendChild(gB);
+
+// 画道路
+const gRoad = el("g", {});
+DATA.links.forEach(([a, b]) => {
+  const p = DATA.coord[a], q = DATA.coord[b];
+  if (!p || !q) return;
+  gRoad.appendChild(el("line", {
+    x1: PX(p[0]), y1: PY(p[1]), x2: PX(q[0]), y2: PY(q[1]),
+    stroke: "#cfe0ef", "stroke-width": 3.2, "stroke-linecap": "round"
+  }));
+});
+svg.appendChild(gRoad);
+
+// 画路口
+const gRoadPt = el("g", {});
+DATA.roads.forEach(r => {
+  gRoadPt.appendChild(el("circle", { cx: PX(r.x), cy: PY(r.y), r: 3.6, fill: "#94a3b8" }));
+});
+svg.appendChild(gRoadPt);
+
+// 画路径层（在节点下方）
+const gPath = el("g", {});
+svg.appendChild(gPath);
+
+// 画地点（kind 与 C++ VKind 数值对应：0 地点 / 2 宿舍门 / 4 教学楼门厅）
+const KIND_COLOR = { 0: "#14a37f", 2: "#f59e0b", 4: "#0c6fb4" };
+const gPlace = el("g", {});
+DATA.places.forEach(p => {
+  const g = el("g", { style: "cursor:pointer" });
+  const cx = PX(p.x), cy = PY(p.y);
+  const color = KIND_COLOR[p.kind] || "#14a37f";
+  g.appendChild(el("circle", { cx, cy, r: 15, fill: color, opacity: ".13" }));
+  g.appendChild(el("circle", { cx, cy, r: 7.5, fill: color, stroke: "#fff", "stroke-width": 2.5 }));
+  const t = el("text", {
+    x: cx, y: cy + (p.labelDy || 26), "text-anchor": "middle", "font-size": 13,
+    "font-family": 'system-ui,"Microsoft YaHei",sans-serif',
+    fill: "#22384d", "font-weight": 600
+  });
+  t.textContent = (p.mapNo ? p.mapNo + " " : "") + p.name;
+  g.appendChild(t);
+  g.addEventListener("click", () => onPick(p.code));
+  gPlace.appendChild(g);
+});
+svg.appendChild(gPlace);
+
+// 下拉框
+const selFrom = document.getElementById("from"), selTo = document.getElementById("to");
+DATA.places.forEach(p => {
+  const label = (p.mapNo ? p.mapNo + " " : "") + p.name;
+  selFrom.appendChild(new Option(label, p.code));
+  selTo.appendChild(new Option(label, p.code));
+});
+selFrom.value = "D38-GATE";
+selTo.value = "LIB";
+document.getElementById("s-place").textContent = DATA.places.length;
+document.getElementById("s-road").textContent = DATA.roads.length;
+document.getElementById("s-edge").textContent = DATA.links.length;
+
+let pickStage = 0;
+function onPick(code) {
+  if (pickStage === 0) { selFrom.value = code; pickStage = 1; }
+  else { selTo.value = code; pickStage = 0; run(); }
+}
+
+document.getElementById("go").addEventListener("click", run);
+document.getElementById("swap").addEventListener("click", () => {
+  const a = selFrom.value; selFrom.value = selTo.value; selTo.value = a; run();
+});
+
+function run() {
+  const s = selFrom.value, t = selTo.value;
+  const p = DATA.paths[s + "|" + t];
+  gPath.innerHTML = "";
+  if (!p || p.dist === null) {
+    document.getElementById("result").innerHTML = '<div class="empty">两点之间暂无可达路径</div>';
+    return;
+  }
+  if (s === t) {
+    document.getElementById("result").innerHTML = '<div class="empty">起点与终点相同，距离为 0</div>';
+    return;
+  }
+  // 高亮折线：用分段端点的内部编码直接查坐标（不再按中文名反查）
+  const pts = [];
+  p.segs.forEach((sg, i) => {
+    if (i === 0 && DATA.coord[sg.fromCode]) pts.push(DATA.coord[sg.fromCode]);
+    if (DATA.coord[sg.toCode]) pts.push(DATA.coord[sg.toCode]);
+  });
+  if (pts.length >= 2) {
+    const pl = el("polyline", {
+      points: pts.map(c => PX(c[0]) + "," + PY(c[1])).join(" "),
+      fill: "none", stroke: "#0ea5e9", "stroke-width": 6.5,
+      "stroke-linecap": "round", "stroke-linejoin": "round", opacity: ".92"
+    });
+    gPath.appendChild(pl);
+    const len = (pl.getTotalLength ? pl.getTotalLength() : 0) || 0;
+    if (len > 1) {
+      pl.setAttribute("stroke-dasharray", len);
+      pl.setAttribute("stroke-dashoffset", len);
+      pl.style.transition = "stroke-dashoffset .7s ease";
+      requestAnimationFrame(() => pl.setAttribute("stroke-dashoffset", 0));
+    }
+  }
+  const mins = Math.floor(p.dist / 1.3 / 60), secs = Math.floor(p.dist / 1.3) % 60;
+  let html = '<div class="res-head fade"><span class="num">' + p.dist.toFixed(1) +
+    '</span><span class="unit">米</span></div>' +
+    '<div class="res-sub">步行约 <b>' + mins + " 分 " + secs + " 秒</b> · 共 " + p.segs.length + ' 段</div>' +
+    '<ol class="segs fade">';
+  p.segs.forEach((sg, i) => {
+    html += '<li><span class="idx">' + (i + 1) + '</span><span>' + sg.from + " → " + sg.to +
+      '</span><span class="w">' + sg.w.toFixed(1) + '</span></li>';
+  });
+  html += "</ol>";
+  document.getElementById("result").innerHTML = html;
+}
+
+run();
+</script>
+</body>
+</html>

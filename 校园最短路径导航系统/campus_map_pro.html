@@ -1,0 +1,983 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>河海大学常州新校区 · 校园最短路径导航系统 | 人工智能与自动化学院</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  :root {
+    --brand: #0A3D91; --brand2: #0B5FA5; --cyan: #00AEEC; --cyan2: #00D2FF;
+    --purple: #6C5CE7; --green: #2E9E6B; --red: #E0483C; --fac-blue: #2F6FD0;
+    --amber: #E8901A; --ink: #11243B; --ink2: #5A7189; --ink3: #8CA0B5;
+    --line: #DCE8F3; --bg: #F4F8FD; --card: #FFFFFF; --soft: #F7FBFF;
+    --shadow: 0 8px 26px rgba(16, 58, 110, .09);
+  }
+  html, body { height: 100%; }
+  body {
+    font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+    color: var(--ink); background: var(--bg); min-height: 100vh; overflow-x: hidden;
+  }
+  body::before {
+    content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 0; opacity: .55;
+    background-image:
+      linear-gradient(rgba(10,61,145,.045) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(10,61,145,.045) 1px, transparent 1px),
+      radial-gradient(700px 380px at 12% -8%, rgba(0,210,255,.16), transparent 70%),
+      radial-gradient(620px 340px at 92% 4%, rgba(108,92,231,.12), transparent 70%);
+    background-size: 34px 34px, 34px 34px, 100% 100%, 100% 100%;
+  }
+  .app { position: relative; z-index: 1; max-width: 1640px; margin: 0 auto; padding: 16px 20px 22px; }
+
+  /* ---------- Header ---------- */
+  header.top {
+    position: relative; overflow: hidden; border-radius: 16px; padding: 16px 22px;
+    background: linear-gradient(115deg, #082F73 0%, #0A3D91 42%, #0B5FA5 72%, #1176B8 100%);
+    color: #fff; box-shadow: 0 14px 34px rgba(10,61,145,.28);
+    display: flex; align-items: center; gap: 20px; flex-wrap: wrap;
+  }
+  header.top::before {
+    content: ""; position: absolute; inset: 0; opacity: .22; pointer-events: none;
+    background-image: repeating-linear-gradient(90deg, transparent 0 38px, rgba(255,255,255,.09) 38px 39px),
+                      repeating-linear-gradient(0deg, transparent 0 38px, rgba(255,255,255,.07) 38px 39px);
+  }
+  header.top::after {
+    content: ""; position: absolute; top: 0; left: -30%; width: 30%; height: 100%;
+    background: linear-gradient(90deg, transparent, rgba(0,210,255,.22), transparent);
+    animation: scan 7s linear infinite; pointer-events: none;
+  }
+  @keyframes scan { to { left: 130%; } }
+  .crest {
+    flex: 0 0 auto; width: 58px; height: 58px; border-radius: 15px; display: grid; place-items: center;
+    background: linear-gradient(140deg, rgba(0,210,255,.30), rgba(108,92,231,.30));
+    border: 1.5px solid rgba(255,255,255,.45); box-shadow: inset 0 0 18px rgba(0,210,255,.28), 0 0 20px rgba(0,210,255,.25);
+    font-weight: 800; font-size: 19px; letter-spacing: -1px; z-index: 1;
+  }
+  .crest small { display: block; font-size: 8px; letter-spacing: 1.5px; font-weight: 600; opacity: .85; }
+  .title { z-index: 1; min-width: 300px; flex: 1 1 340px; }
+  .title .school { font-size: 12.5px; letter-spacing: 2.2px; opacity: .88; }
+  .title .college { font-size: 12px; letter-spacing: .6px; opacity: .78; margin-top: 3px; }
+  .title h1 { font-size: 21px; margin-top: 7px; font-weight: 750; letter-spacing: .4px; }
+  .title h1 span { color: var(--cyan2); }
+  .title .tech { font-size: 11.5px; opacity: .82; margin-top: 6px; letter-spacing: .3px; }
+  .head-right { z-index: 1; display: flex; flex-direction: column; gap: 10px; align-items: flex-end; }
+  .tabs { display: flex; gap: 4px; background: rgba(0,0,0,.22); padding: 4px; border-radius: 11px; border: 1px solid rgba(255,255,255,.16); }
+  .tab {
+    padding: 8px 15px; border-radius: 8px; font-size: 13px; font-weight: 650; cursor: pointer;
+    color: rgba(255,255,255,.78); border: none; background: transparent; transition: .2s; white-space: nowrap;
+    font-family: inherit;
+  }
+  .tab:hover { color: #fff; background: rgba(255,255,255,.10); }
+  .tab.on { color: #082F73; background: linear-gradient(120deg, #8BE9FF, #D6F4FF); box-shadow: 0 3px 12px rgba(0,0,0,.16); }
+  .chips { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+  .chip { font-size: 10.5px; padding: 4px 9px; border-radius: 20px; border: 1px solid rgba(255,255,255,.25); letter-spacing: .4px; }
+  .chip.warn { background: rgba(232,144,26,.22); border-color: rgba(255,196,92,.6); color: #FFE2AE; }
+
+  /* ---------- Layout ---------- */
+  main.layout { display: grid; grid-template-columns: 296px minmax(0,1fr) 322px; gap: 14px; margin-top: 14px; align-items: start; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow); }
+  .card-h { display: flex; align-items: center; gap: 8px; padding: 13px 15px 10px; border-bottom: 1px solid var(--line); }
+  .card-h .bar { width: 3px; height: 15px; border-radius: 3px; background: linear-gradient(var(--cyan), var(--brand2)); }
+  .card-h h2 { font-size: 13.5px; font-weight: 750; letter-spacing: .5px; }
+  .card-h .sub { margin-left: auto; font-size: 10.5px; color: var(--ink3); font-weight: 600; }
+  .pad { padding: 14px 15px; }
+  .group + .group { border-top: 1px dashed var(--line); margin-top: 13px; padding-top: 13px; }
+  .glabel { font-size: 10.5px; font-weight: 750; letter-spacing: 1.3px; color: var(--ink3); margin-bottom: 9px; text-transform: uppercase; }
+
+  label.f { display: block; font-size: 11.5px; font-weight: 650; color: var(--ink2); margin: 9px 0 5px; }
+  select, input[type=text] {
+    width: 100%; padding: 9px 10px; font-size: 12.5px; color: var(--ink); font-family: inherit;
+    border: 1.5px solid var(--line); border-radius: 9px; background: var(--soft); outline: none; transition: .18s;
+  }
+  select:focus, input:focus { border-color: var(--cyan); box-shadow: 0 0 0 3px rgba(0,174,236,.13); background: #fff; }
+  .modes { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+  .mode {
+    padding: 9px 6px; border: 1.5px solid var(--line); border-radius: 9px; background: var(--soft);
+    font-size: 11.5px; font-weight: 650; color: var(--ink2); cursor: pointer; text-align: center;
+    transition: .18s; font-family: inherit; line-height: 1.35;
+  }
+  .mode small { display: block; font-size: 9.5px; font-weight: 500; color: var(--ink3); margin-top: 2px; }
+  .mode:hover { border-color: var(--cyan); color: var(--brand); }
+  .mode.on { border-color: var(--brand2); color: #fff; background: linear-gradient(120deg, var(--brand), var(--brand2)); box-shadow: 0 5px 14px rgba(10,61,145,.22); }
+  .mode.on small { color: rgba(255,255,255,.78); }
+  .stepper { display: flex; align-items: center; gap: 6px; }
+  .stepper button, .mini {
+    border: 1.5px solid var(--line); background: var(--soft); color: var(--brand); border-radius: 8px;
+    font-size: 12px; font-weight: 750; cursor: pointer; padding: 7px 10px; font-family: inherit; transition: .18s;
+  }
+  .stepper button:hover, .mini:hover { border-color: var(--cyan); background: #EAF8FF; }
+  .floorbox { flex: 1; text-align: center; font-size: 13px; font-weight: 750; color: var(--brand); padding: 7px 0; border-radius: 8px; background: #EAF3FF; border: 1px solid #CFE4FA; }
+  .btn-main {
+    width: 100%; padding: 12px; border: none; border-radius: 10px; cursor: pointer; font-family: inherit;
+    font-size: 14px; font-weight: 750; letter-spacing: .6px; color: #fff;
+    background: linear-gradient(115deg, var(--brand) 0%, var(--brand2) 55%, var(--cyan) 130%);
+    box-shadow: 0 8px 20px rgba(10,61,145,.28); transition: .2s; margin-top: 4px;
+  }
+  .btn-main:hover { transform: translateY(-1px); box-shadow: 0 11px 26px rgba(10,61,145,.36); }
+  .btn-row { display: flex; gap: 7px; margin-top: 8px; }
+  .btn-row .mini { flex: 1; }
+  .reco { display: flex; flex-direction: column; gap: 5px; }
+  .reco .item {
+    display: flex; align-items: center; gap: 8px; padding: 7px 8px; border-radius: 8px; cursor: pointer;
+    border: 1px solid transparent; background: var(--soft); font-size: 11.5px; transition: .16s;
+  }
+  .reco .item:hover { border-color: var(--cyan); background: #EAF8FF; transform: translateX(2px); }
+  .reco .rk { width: 19px; height: 19px; flex: 0 0 auto; border-radius: 6px; display: grid; place-items: center; font-size: 10px; font-weight: 800; color: #fff; background: linear-gradient(135deg, var(--brand2), var(--cyan)); }
+  .reco .nm { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
+  .reco .vl { font-size: 10.5px; font-weight: 700; color: var(--brand2); font-variant-numeric: tabular-nums; }
+  .note { font-size: 10.5px; color: var(--ink3); line-height: 1.6; margin-top: 9px; }
+
+  /* ---------- Stage ---------- */
+  .stage { overflow: hidden; }
+  .toolbar { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  .toolbar .vt { font-size: 12.5px; font-weight: 750; color: var(--brand); }
+  .toolbar .vt small { font-weight: 500; color: var(--ink3); margin-left: 7px; font-size: 10.5px; }
+  .toolbar .sp { flex: 1; }
+  .toolbar button {
+    border: 1.5px solid var(--line); background: var(--soft); color: var(--ink2); border-radius: 7px;
+    padding: 5px 9px; font-size: 11px; font-weight: 650; cursor: pointer; font-family: inherit; transition: .16s;
+  }
+  .toolbar button:hover { border-color: var(--cyan); color: var(--brand); background: #EAF8FF; }
+  .toolbar button.on { background: var(--brand); color: #fff; border-color: var(--brand); }
+  .canvas-wrap { position: relative; background: radial-gradient(600px 320px at 50% 40%, #FBFEFE, #F2F8FE); }
+  svg#map { width: 100%; height: auto; display: block; cursor: grab; }
+  svg#map:active { cursor: grabbing; }
+  .ph-badge {
+    position: absolute; left: 14px; top: 12px; font-size: 10px; font-weight: 700; letter-spacing: .5px;
+    color: #8A5400; background: rgba(255,236,198,.94); border: 1px solid #F0C779;
+    padding: 5px 9px; border-radius: 6px; pointer-events: none;
+  }
+  .legend { display: flex; flex-wrap: wrap; gap: 13px; padding: 10px 15px 13px; font-size: 10.5px; color: var(--ink2); border-top: 1px solid var(--line); }
+  .lg { display: flex; align-items: center; gap: 5px; }
+  .sw { width: 11px; height: 11px; border-radius: 3px; display: inline-block; }
+
+  /* ---------- Result ---------- */
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; }
+  .stat { background: linear-gradient(160deg, #F2F9FF, #FFFFFF); border: 1px solid var(--line); border-radius: 10px; padding: 10px 7px; text-align: center; }
+  .stat b { display: block; font-size: 19px; font-weight: 800; color: var(--brand); font-variant-numeric: tabular-nums; letter-spacing: -.5px; }
+  .stat span { font-size: 9.5px; color: var(--ink3); }
+  .timeline { max-height: 236px; overflow-y: auto; padding-right: 3px; }
+  .tl { display: grid; grid-template-columns: 20px 1fr auto; gap: 8px; align-items: start; padding: 7px 4px; border-bottom: 1px dashed var(--line); font-size: 11.5px; }
+  .tl:last-child { border-bottom: none; }
+  .tl .no { width: 18px; height: 18px; border-radius: 50%; background: #E4F2FF; color: var(--brand); display: grid; place-items: center; font-size: 9.5px; font-weight: 800; }
+  .tl .tx { color: var(--ink); line-height: 1.45; }
+  .tl .tx small { display: block; color: var(--ink3); font-size: 10px; margin-top: 2px; }
+  .tl .wv { font-size: 10.5px; font-weight: 750; color: var(--brand2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .algo { font-size: 11px; color: var(--ink2); line-height: 1.75; }
+  .algo .k { color: var(--brand); font-weight: 700; }
+  .algo code { background: #EEF5FD; padding: 1px 5px; border-radius: 4px; font-size: 10.5px; color: var(--brand); }
+  svg#tree { width: 100%; height: auto; display: block; margin-top: 4px; }
+  .empty { padding: 26px 10px; text-align: center; color: var(--ink3); font-size: 12px; line-height: 1.7; }
+
+  /* ---------- Footer ---------- */
+  footer.status {
+    display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin-top: 14px; padding: 10px 16px;
+    border-radius: 12px; background: #fff; border: 1px solid var(--line); box-shadow: var(--shadow);
+    font-size: 11px; color: var(--ink2);
+  }
+  footer .badge { font-weight: 750; padding: 4px 10px; border-radius: 20px; color: #8A5400; background: #FFF0D4; border: 1px solid #F0C779; }
+  footer .kv b { color: var(--brand); font-variant-numeric: tabular-nums; }
+  footer .sig { margin-left: auto; color: var(--ink3); }
+  @media (max-width: 1280px) { main.layout { grid-template-columns: 268px minmax(0,1fr); } .result-col { grid-column: 1 / -1; } .result-col .card { margin-bottom: 12px; } }
+  @media (max-width: 900px) { main.layout { grid-template-columns: 1fr; } .result-col { grid-column: auto; } .head-right { align-items: flex-start; } }
+</style>
+</head>
+<body>
+<div class="app">
+
+  <header class="top">
+    <div class="crest">AI<small>HHU</small></div>
+    <div class="title">
+      <div class="school">河海大学 · 常州新校区（长荡湖校区）</div>
+      <div class="college">人工智能与自动化学院 &nbsp;/&nbsp; College of Artificial Intelligence and Automation</div>
+      <h1>校园<span>最短路径</span>导航系统</h1>
+      <div class="tech">数据结构课程设计 · Dijkstra 最短路 × 二叉选择树排序 · 室外路网 / 教学楼室内一体化建模</div>
+    </div>
+    <div class="head-right">
+      <div class="tabs">
+        <button class="tab on" data-scene="outdoor">室外导航</button>
+        <button class="tab" data-scene="indoor">室内导航</button>
+        <button class="tab" data-scene="all">室内外一体化</button>
+      </div>
+      <div class="chips">
+        <span class="chip">数据层 · 算法层 · 业务层 · 展示层</span>
+        <span class="chip warn" id="phChip">PLACEHOLDER · 示意占位</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="layout">
+    <!-- ============ 左：控制面板 ============ -->
+    <aside class="ctrl-col">
+      <div class="card">
+        <div class="card-h"><span class="bar"></span><h2>导航控制台</h2><span class="sub">QUERY PANEL</span></div>
+        <div class="pad">
+          <div class="group">
+            <div class="glabel">01 / 起终点</div>
+            <label class="f">起点</label>
+            <select id="fromSel"></select>
+            <label class="f">终点</label>
+            <select id="toSel"></select>
+            <div class="note">下拉候选由<b>二叉选择树</b>按名称 / 编号排序输出；也可直接点击地图节点：第一次设起点，第二次设终点并自动查询。</div>
+          </div>
+
+          <div class="group">
+            <div class="glabel">02 / 偏好模式（边权函数）</div>
+            <div class="modes" id="modes">
+              <button class="mode on" data-mode="shortest_distance">最短距离<small>w = length</small></button>
+              <button class="mode" data-mode="shortest_time">最少时间<small>w = time</small></button>
+              <button class="mode" data-mode="elevator_first">优先电梯<small>楼梯加权罚</small></button>
+              <button class="mode" data-mode="step_free">无障碍<small>禁用楼梯边</small></button>
+            </div>
+            <div class="note" id="modeNote">当前：非负权边表上的 Dijkstra；切换模式只改变权重函数，算法主体不变。</div>
+          </div>
+
+          <div class="group" id="floorGroup" style="display:none">
+            <div class="glabel">03 / 教学楼与楼层</div>
+            <label class="f">楼栋</label>
+            <select id="bldSel"><option value="A">A 栋</option><option value="B">B 栋</option><option value="C">C 栋</option></select>
+            <label class="f">楼层</label>
+            <div class="stepper">
+              <button id="floorDown">−</button><div class="floorbox" id="floorBox">1F</div><button id="floorUp">＋</button>
+            </div>
+            <div class="note">楼层为所给平面图 1F–5F；跨层路径经由楼梯 / 电梯层间边，图中以楼层徽章标注。</div>
+          </div>
+
+          <div class="group">
+            <button class="btn-main" id="goBtn">▶ 开始导航</button>
+            <div class="btn-row">
+              <button class="mini" id="swapBtn">⇅ 交换</button>
+              <button class="mini" id="resetBtn">↺ 重置</button>
+              <button class="mini" id="exportBtn">⇩ 导出</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:12px">
+        <div class="card-h"><span class="bar"></span><h2>最近地点推荐 · Top 5</h2><span class="sub">WINNER TREE</span></div>
+        <div class="pad">
+          <div class="reco" id="reco"><div class="empty">选择起点后生成推荐</div></div>
+          <div class="note">以当前起点跑一次 Dijkstra，把 <code>dist[]</code> 作为关键字，用<b>二叉选择树（胜者树）</b>排序取 Top-K；点击任一项可设为终点。</div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- ============ 中：主画布 ============ -->
+    <section class="card stage">
+      <div class="toolbar">
+        <span class="vt" id="viewTitle">室外路网视图</span>
+        <span class="sp"></span>
+        <button id="zoomOut">−</button><button id="zoomIn">＋</button><button id="zoomReset">复位</button>
+        <span style="width:8px"></span>
+        <button id="playBtn">▶ 播放</button><button id="stepBtn">单步</button><button id="replayBtn">↺ 重播</button>
+      </div>
+      <div class="canvas-wrap">
+        <div class="ph-badge">⚠ 演示占位 · 拓扑示意 · 非真实比例 / 距离</div>
+        <svg id="map" viewBox="0 0 1000 640" preserveAspectRatio="xMidYMid meet"></svg>
+      </div>
+      <div class="legend">
+        <div class="lg"><span class="sw" style="background:#0B5FA5"></span>地点 / 校门</div>
+        <div class="lg"><span class="sw" style="background:#94A9BE"></span>道路路口</div>
+        <div class="lg"><span class="sw" style="background:#E0483C"></span>出入口 / 门锚点</div>
+        <div class="lg"><span class="sw" style="background:#2E9E6B"></span>楼梯 S</div>
+        <div class="lg"><span class="sw" style="background:#6C5CE7"></span>电梯 L</div>
+        <div class="lg"><span class="sw" style="background:#2F6FD0"></span>卫生间 W</div>
+        <div class="lg"><span class="sw" style="background:#00D2FF"></span>最短路径</div>
+        <div class="lg" style="color:#8A5400">节点编号 / 坐标 / 权值均为演示占位，待 CSV 替换</div>
+      </div>
+    </section>
+
+    <!-- ============ 右：结果面板 ============ -->
+    <aside class="result-col">
+      <div class="card">
+        <div class="card-h"><span class="bar"></span><h2>导航结果</h2><span class="sub">RESULT</span></div>
+        <div class="pad">
+          <div class="stats">
+            <div class="stat"><b id="stCost">—</b><span>总代价（示意单位）</span></div>
+            <div class="stat"><b id="stTime">—</b><span>预计时间（示意）</span></div>
+            <div class="stat"><b id="stNodes">—</b><span>途经节点</span></div>
+          </div>
+        </div>
+        <div class="pad" style="padding-top:0">
+          <div class="glabel">分段导航指令</div>
+          <div class="timeline" id="timeline"><div class="empty">请选择起终点后查询</div></div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:12px">
+        <div class="card-h"><span class="bar"></span><h2>算法过程</h2><span class="sub">ALGORITHM TRACE</span></div>
+        <div class="pad algo" id="algoBox">等待查询…</div>
+      </div>
+
+      <div class="card" style="margin-top:12px">
+        <div class="card-h"><span class="bar"></span><h2>二叉选择树（胜者树）</h2><span class="sub">8 LEAVES</span></div>
+        <div class="pad">
+          <svg id="tree" viewBox="0 0 320 176" preserveAspectRatio="xMidYMid meet"></svg>
+          <div class="note">叶 = 候选地点，关键字 = 到当前起点的 Dijkstra 距离；内部节点保存胜者下标，高亮为冠军链。切换起点后单叶更新沿链重赛 O(log n)。</div>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <footer class="status">
+    <span class="badge" id="statusBadge">DATA: PLACEHOLDER · 示意占位，非真实校园数据</span>
+    <span class="kv">图规模 <b id="statV">0</b> 顶点 / <b id="statE">0</b> 边</span>
+    <span class="kv">本次求解 <b id="statMs">—</b></span>
+    <span class="kv">模式 <b id="statMode">shortest_distance</b></span>
+    <span class="sig">小算 · 高级算法工程师 | 河海大学人工智能与自动化学院 · 数据结构课程设计</span>
+  </footer>
+</div>
+
+<script>
+/* ============================================================================
+ * 河海大学常州新校区 · 校园最短路径导航系统 —— 前端演示层
+ * 重要：本文件中的节点、编号、坐标、权值全部是「拓扑示意占位」，
+ *      不代表真实校园数据。真实数据由 gen_map.py 注入 window.CAMPUS_DATA。
+ * 演示内实现的算法：朴素 Dijkstra（非负权）+ 二叉选择树（胜者树）排序。
+ * ========================================================================== */
+"use strict";
+const SVGNS = "http://www.w3.org/2000/svg";
+const $ = id => document.getElementById(id);
+const el = (tag, attrs) => {
+  const e = document.createElementNS(SVGNS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  return e;
+};
+
+/* ------------------------- 1. 演示数据（占位） ------------------------- */
+/* 地点名称与图上编号取自所给校区总平面图的可辨识条目；
+   路口 J1–J5、门锚点、走廊 C1–C10、房间 R1–R6 均为界面演示编号，
+   实际 Cxx / 房间号须按所给 A/B/C 栋平面图逐条替换。 */
+const OUT_NODES = [
+  { id:"G_N",  name:"北门(3号门)", kind:"campus_gate", x:50, y:4,  guide:"" },
+  { id:"G_S",  name:"南门(1号门)", kind:"campus_gate", x:50, y:58, guide:"" },
+  { id:"G_E",  name:"东门(2号门)", kind:"campus_gate", x:96, y:30, guide:"" },
+  { id:"J1",   name:"路口 J1（示意）", kind:"road", x:20, y:10 },
+  { id:"J2",   name:"路口 J2（示意）", kind:"road", x:80, y:10 },
+  { id:"J3",   name:"路口 J3（示意）", kind:"road", x:18, y:48 },
+  { id:"J4",   name:"路口 J4（示意）", kind:"road", x:82, y:48 },
+  { id:"J5",   name:"路口 J5（示意）", kind:"road", x:50, y:34 },
+  { id:"P_LIB",name:"图书馆", kind:"place", x:50, y:20, guide:"01" },
+  { id:"P_TCH",name:"公共教学楼", kind:"place", x:30, y:19, guide:"02" },
+  { id:"P_SVC",name:"学生服务中心", kind:"place", x:70, y:19, guide:"03" },
+  { id:"P_AI", name:"人工智能与自动化学院", kind:"place", x:76, y:41, guide:"20-21" },
+  { id:"A_OUT",name:"A 栋门（锚点）", kind:"anchor", x:33, y:30 },
+  { id:"B_OUT",name:"B 栋门（锚点）", kind:"anchor", x:45, y:35 },
+  { id:"C_OUT",name:"C 栋门（锚点）", kind:"anchor", x:27, y:41 }
+];
+const OUT_EDGES = [
+  ["G_N","J1",4],["G_N","J2",4],["J1","P_TCH",3],["P_TCH","J3",4],["J1","J3",5],
+  ["J3","G_S",5],["G_S","J4",5],["J4","G_E",5],["G_E","J2",5],["J2","P_SVC",3],
+  ["P_SVC","J5",3],["J5","P_LIB",2],["J5","P_AI",4],["P_AI","J4",3],["J5","A_OUT",3],
+  ["A_OUT","B_OUT",2],["B_OUT","J5",2],["A_OUT","C_OUT",3],["C_OUT","J3",3],
+  ["P_TCH","A_OUT",3],["P_LIB","J2",4],["P_LIB","J1",4],["J5","J3",4],["J2","P_AI",5]
+];
+
+/* 单层室内拓扑示意：环廊（上横—右竖—下横—左竖）+ 房间 + 楼梯 / 电梯 / 卫生间 / 门。
+   布局坐标仅用于 SVG 绘图，不参与距离计算。 */
+const IN_CORR = [
+  { id:"C1", x:16,y:14 },{ id:"C2", x:38,y:14 },{ id:"C3", x:62,y:14 },{ id:"C4", x:84,y:14 },
+  { id:"C5", x:84,y:30 },{ id:"C6", x:84,y:48 },{ id:"C7", x:62,y:52 },{ id:"C8", x:38,y:52 },
+  { id:"C9", x:16,y:52 },{ id:"C10",x:16,y:32 }
+];
+const IN_ROOMS = [
+  { id:"R1", x:26,y:6,  host:"C1" }, { id:"R2", x:50,y:6,  host:"C2" },
+  { id:"R3", x:74,y:6,  host:"C3" }, { id:"R4", x:62,y:62, host:"C7" },
+  { id:"R5", x:38,y:62, host:"C8" }, { id:"R6", x:6, y:62, host:"C9" }
+];
+const IN_FACIL = [
+  { id:"S1", x:6, y:36, host:"C10", kind:"stair",    label:"楼梯 S" },
+  { id:"L1", x:50,y:32, host:"C3",  kind:"elevator", label:"电梯 L" },
+  { id:"W1", x:38,y:32, host:"C8",  kind:"restroom", label:"卫生间 W" },
+  { id:"G1", x:16,y:68, host:"C9",  kind:"gate",     label:"出入口 G" }
+];
+
+const GRAPH = { nodes: new Map(), edges: [], adj: new Map() };
+function addNode(n) { GRAPH.nodes.set(n.id, n); GRAPH.adj.set(n.id, []); }
+function addEdge(a, b, w, t, kind, scene) {
+  const e = { a, b, w, t, kind, scene };
+  GRAPH.edges.push(e);
+  GRAPH.adj.get(a).push(e); GRAPH.adj.get(b).push(e);
+}
+
+OUT_NODES.forEach(n => addNode({ ...n, scene:"outdoor", floor:0, building:"" }));
+OUT_EDGES.forEach(([a,b,w]) => addEdge(a, b, w, Math.round(w * 1.35 * 10) / 10, "road", "outdoor"));
+
+for (const bld of ["A","B","C"]) {
+  for (let f = 1; f <= 5; f++) {
+    const pf = `${bld}_F${f}_`;
+    IN_CORR.forEach(c => addNode({ id:pf+c.id, name:`${bld}栋${f}F 走廊${c.id}（示意）`, kind:"corridor",
+      scene:"indoor", building:bld, floor:f, x:c.x, y:c.y }));
+    IN_ROOMS.forEach(r => addNode({ id:pf+r.id, name:`${bld}栋${f}F 房间${r.id}（待填）`, kind:"room",
+      scene:"indoor", building:bld, floor:f, x:r.x, y:r.y }));
+    IN_FACIL.forEach(s => addNode({ id:pf+s.id, name:`${bld}栋${f}F ${s.label}`, kind:s.kind,
+      scene:"indoor", building:bld, floor:f, x:s.x, y:s.y }));
+    IN_CORR.forEach((c,i) => {
+      const nx = IN_CORR[(i+1) % IN_CORR.length];
+      addEdge(pf+c.id, pf+nx.id, 3, 4, "corridor", "indoor");
+    });
+    IN_ROOMS.forEach(r => addEdge(pf+r.id, pf+r.host, 2, 3, "room_door", "indoor"));
+    IN_FACIL.forEach(s => addEdge(pf+s.id, pf+s.host, 2, 3,
+      s.kind === "stair" ? "stair_link" : s.kind === "elevator" ? "elevator_link" : "facility", "indoor"));
+    if (f > 1) {
+      addEdge(pf+"S1", `${bld}_F${f-1}_S1`, 6, 9, "stair", "vertical");
+      addEdge(pf+"L1", `${bld}_F${f-1}_L1`, 3, 5, "elevator", "vertical");
+    }
+  }
+  addEdge(`${bld}_OUT`, `${bld}_F1_G1`, 2, 3, "anchor", "anchor");
+}
+
+/* ------------------------- 2. 算法：Dijkstra ------------------------- */
+/* 朴素 O(V^2+E) 教学版；要求所有权值 >= 0。mode 只影响边权函数。 */
+function weightOf(e, mode) {
+  if (mode === "step_free" && (e.kind === "stair" || e.kind === "stair_link")) return null; // 禁用
+  let w = (mode === "shortest_time") ? e.t : e.w;
+  if (mode === "elevator_first" && (e.kind === "stair" || e.kind === "stair_link")) w *= 3;
+  return w;
+}
+function dijkstra(s, mode) {
+  const dist = new Map(), pre = new Map(), done = new Set();
+  const ids = [...GRAPH.nodes.keys()];
+  ids.forEach(id => dist.set(id, Infinity));
+  dist.set(s, 0);
+  let settled = 0;
+  for (let k = 0; k < ids.length; k++) {
+    let u = null, best = Infinity;
+    for (const id of ids) {
+      if (!done.has(id) && dist.get(id) < best) { best = dist.get(id); u = id; }
+    }
+    if (u === null) break;
+    done.add(u); settled++;
+    for (const e of GRAPH.adj.get(u)) {
+      const v = (e.a === u) ? e.b : e.a;
+      const w = weightOf(e, mode);
+      if (w === null || done.has(v)) continue;
+      const nd = best + w;
+      if (nd < dist.get(v) - 1e-9) { dist.set(v, nd); pre.set(v, u); }
+    }
+  }
+  return { dist, pre, settled };
+}
+function trace(s, t, pre) {
+  if (s === t) return [s];
+  if (!pre.has(t)) return null;
+  const p = [t];
+  while (p[p.length-1] !== s) {
+    const u = pre.get(p[p.length-1]);
+    if (u === undefined) return null;
+    p.push(u);
+  }
+  return p.reverse();
+}
+function edgeBetween(a, b) {
+  return GRAPH.adj.get(a).find(e => (e.a === a && e.b === b) || (e.b === a && e.a === b));
+}
+
+/* ---------------- 3. 算法：二叉选择树（胜者树） ---------------- */
+/* 完全二叉树数组实现：叶子保存原始记录下标，内部节点保存胜者下标。
+   建树 O(n)；pop 冠军后沿该叶到根重赛 O(log n)；输出全序 O(n log n)。 */
+function makeWinnerTree(recs) {
+  let n = 1; while (n < recs.length) n *= 2;
+  const INF = { id:"__INF__", key:Infinity, tie:"\uffff", inf:true };
+  const leaves = recs.slice();
+  while (leaves.length < n) leaves.push({ ...INF });
+  const better = (A, B) => A.key !== B.key ? (A.key < B.key) : (A.tie < B.tie);
+  const win = (i, j) => better(leaves[i], leaves[j]) ? i : j;
+  const tree = new Array(2*n);
+  for (let i = 0; i < n; i++) tree[n+i] = i;
+  for (let i = n-1; i >= 1; i--) tree[i] = win(tree[2*i], tree[2*i+1]);
+  const rebuildFrom = leaf => {
+    let p = Math.floor((n + leaf) / 2);
+    while (p >= 1) { tree[p] = win(tree[2*p], tree[2*p+1]); p = Math.floor(p/2); }
+  };
+  return {
+    n, leaves, tree, win, rebuildFrom,
+    champion: () => tree[1],
+    pop() {
+      const idx = tree[1];
+      if (leaves[idx].inf) return null;
+      const out = { ...leaves[idx], leaf:idx };
+      leaves[idx] = { ...INF };
+      rebuildFrom(idx);
+      return out;
+    },
+    championPath() {
+      const path = []; let p = 1;
+      while (p < n) { path.push(p); p = (tree[p] === tree[2*p]) ? 2*p : 2*p+1; }
+      path.push(n + tree[1]);
+      return path;
+    }
+  };
+}
+function treeSort(recs) {
+  const wt = makeWinnerTree(recs), out = [];
+  for (let i = 0; i < recs.length; i++) {
+    const r = wt.pop();
+    if (!r) break;
+    out.push(r);
+  }
+  return { out, tree:wt };
+}
+
+/* ------------------------- 4. 状态 ------------------------- */
+const S = {
+  scene:"outdoor", mode:"shortest_distance", building:"A", floor:1,
+  from:"G_N", to:"P_LIB", path:null, dist:null, cost:0, segs:[],
+  step:0, playing:false, timer:null, pick:0, zoom:1, panX:0, panY:0,
+  lastMs:0, settled:0, recoTree:null
+};
+const PLACE_NAMES = { campus_gate:"校门", place:"地点", road:"路口", anchor:"门锚点",
+  corridor:"走廊", room:"房间", restroom:"卫生间", stair:"楼梯", elevator:"电梯", gate:"出入口" };
+
+function selectableIds() {
+  const ids = [];
+  for (const [id,n] of GRAPH.nodes) {
+    if (S.scene === "outdoor" && n.scene === "outdoor" && n.kind !== "road") ids.push(id);
+    if (S.scene === "indoor" && n.scene === "indoor" && n.building === S.building && n.floor === S.floor
+        && ["room","corridor","stair","elevator","restroom","gate"].includes(n.kind)) ids.push(id);
+    if (S.scene === "all" && ((n.scene === "outdoor" && n.kind !== "road") ||
+        (n.scene === "indoor" && n.building === S.building && ["room","gate","corridor"].includes(n.kind)))) ids.push(id);
+  }
+  return ids;
+}
+function fillSelects() {
+  const ids = selectableIds();
+  const recs = ids.map(id => ({ id, key:0, tie:GRAPH.nodes.get(id).name + "|" + id, label:GRAPH.nodes.get(id).name }));
+  const sorted = treeSort(recs).out;              // 二叉选择树：地点按名称 / 编号排序
+  const opts = sorted.map(r => `<option value="${r.id}">${r.label}</option>`).join("");
+  const a = $("fromSel"), b = $("toSel");
+  const keepA = a.value, keepB = b.value;
+  a.innerHTML = opts; b.innerHTML = opts;
+  if (ids.includes(keepA)) a.value = keepA; else a.value = sorted[0] ? sorted[0].id : "";
+  if (ids.includes(keepB)) b.value = keepB; else b.value = sorted.length > 3 ? sorted[3].id : "";
+  S.from = a.value; S.to = b.value;
+}
+
+/* ------------------------- 5. 渲染：主画布 ------------------------- */
+const W = 1000, H = 640;
+function TX(x, y) {
+  if (S.scene === "all") {
+    const indoor = y >= 100;
+    return indoor ? { X: 510 + x*4.55, Y: 96 + (y-100)*4.55 }
+                  : { X: 24 + x*4.55, Y: 96 + y*4.55 };
+  }
+  return { X: 30 + x*9.4, Y: 20 + y*8.6 };
+}
+/* 一体化视图用 y+100 标记「室内区域」，x 保持原布局值，避免坐标溢出画布 */
+function coordOf(n) {
+  if (S.scene !== "all") return { x:n.x, y:n.y };
+  return n.scene === "indoor" ? { x:n.x, y:n.y + 100 } : { x:n.x, y:n.y };
+}
+function drawFrame(svg, label, x, y, w, h) {
+  svg.appendChild(el("rect", { x, y, width:w, height:h, fill:"rgba(255,255,255,.55)",
+    stroke:"#C9DEF2", "stroke-width":1.5, rx:12, "stroke-dasharray":"6 5" }));
+  const t = el("text", { x:x+14, y:y+22, "font-size":13, "font-weight":700, fill:"#0A3D91" });
+  t.textContent = label; svg.appendChild(t);
+}
+function sceneNodes() {
+  const arr = [];
+  for (const [id,n] of GRAPH.nodes) {
+    if (S.scene === "outdoor" && n.scene === "outdoor") arr.push(n);
+    else if (S.scene === "indoor" && n.scene === "indoor" && n.building === S.building && n.floor === S.floor) arr.push(n);
+    else if (S.scene === "all" && (n.scene === "outdoor" ||
+      (n.scene === "indoor" && n.building === S.building && n.floor === S.floor))) arr.push(n);
+  }
+  return arr;
+}
+function sceneEdges() {
+  return GRAPH.edges.filter(e => {
+    const A = GRAPH.nodes.get(e.a), B = GRAPH.nodes.get(e.b);
+    const inScene = n => S.scene === "outdoor" ? n.scene === "outdoor"
+      : S.scene === "indoor" ? (n.scene === "indoor" && n.building === S.building && n.floor === S.floor)
+      : (n.scene === "outdoor" || (n.scene === "indoor" && n.building === S.building && n.floor === S.floor));
+    return inScene(A) && inScene(B);
+  });
+}
+function nodeColor(n) {
+  switch (n.kind) {
+    case "campus_gate": return "#0A3D91"; case "place": return "#0B5FA5";
+    case "road": return "#94A9BE"; case "anchor": return "#E0483C";
+    case "gate": return "#E0483C"; case "stair": return "#2E9E6B";
+    case "elevator": return "#6C5CE7"; case "restroom": return "#2F6FD0";
+    case "room": return "#FFFFFF"; default: return "#0B5FA5";
+  }
+}
+function drawBase() {
+  const svg = $("map"); svg.innerHTML = "";
+  // 背景细网格
+  const g = el("g", { opacity:".6" });
+  for (let i=0;i<=20;i++) g.appendChild(el("line",{x1:i*50,y1:0,x2:i*50,y2:H,stroke:"#E7F1FA","stroke-width":1}));
+  for (let j=0;j<=13;j++) g.appendChild(el("line",{x1:0,y1:j*50,x2:W,y2:j*50,stroke:"#E7F1FA","stroke-width":1}));
+  svg.appendChild(g);
+  // 装饰：AI 神经元点阵
+  const deco = el("g", { opacity:".28" });
+  for (let i=0;i<26;i++) {
+    const x = 40 + (i*137)%920, y = 30 + (i*83)%580;
+    deco.appendChild(el("circle",{cx:x,cy:y,r:2,fill:"#0B5FA5"}));
+    if (i%3===0) deco.appendChild(el("line",{x1:x,y1:y,x2:x+26,y2:y+18,stroke:"#00AEEC","stroke-width":1}));
+  }
+  svg.appendChild(deco);
+
+  if (S.scene === "all") {
+    drawFrame(svg, "① 室外 · 校园道路与地点", 12, 62, 470, 500);
+    drawFrame(svg, "② 室内 · " + S.building + "栋 " + S.floor + "F 楼层平面", 502, 62, 476, 500);
+  }
+
+  // 边
+  const eg = el("g", {});
+  sceneEdges().forEach(e => {
+    const A = GRAPH.nodes.get(e.a), B = GRAPH.nodes.get(e.b);
+    const ca = coordOf(A), cb = coordOf(B), p = TX(ca.x,ca.y), q = TX(cb.x,cb.y);
+    if (e.scene === "vertical" || e.kind === "stair" || e.kind === "elevator") return;
+    if (e.kind === "anchor" && S.scene === "all") {
+      eg.appendChild(el("line", { x1:p.X,y1:p.Y,x2:q.X,y2:q.Y, stroke:"#6C5CE7",
+        "stroke-width":2, "stroke-dasharray":"7 5", opacity:.85 }));
+      return;
+    }
+    const indoor = e.scene === "indoor" || e.kind === "corridor" || e.kind === "room_door" || e.kind === "facility";
+    eg.appendChild(el("line", { x1:p.X,y1:p.Y,x2:q.X,y2:q.Y,
+      stroke: indoor ? "#D5E6F7" : "#CBDCEC", "stroke-width": indoor ? 11 : 3.2,
+      "stroke-linecap":"round", opacity: indoor ? .95 : 1 }));
+  });
+  svg.appendChild(eg);
+
+  // 节点
+  const ng = el("g", {});
+  sceneNodes().forEach(n => {
+    const c = coordOf(n), p = TX(c.x,c.y), col = nodeColor(n);
+    const grp = el("g", { style:"cursor:pointer" });
+    if (n.kind === "room") {
+      grp.appendChild(el("rect",{x:p.X-19,y:p.Y-13,width:38,height:26,rx:5,fill:"#FFFFFF",stroke:"#B9D2EA","stroke-width":1.6}));
+      const t = el("text",{x:p.X,y:p.Y+4,"text-anchor":"middle","font-size":10,fill:"#5A7189","font-weight":700});
+      t.textContent = n.id.split("_").pop(); grp.appendChild(t);
+    } else if (["stair","elevator","restroom","gate","anchor"].includes(n.kind)) {
+      const w = n.kind === "anchor" ? 34 : 42;
+      grp.appendChild(el("rect",{x:p.X-w/2,y:p.Y-13,width:w,height:26,rx:6,fill:col,opacity:.92}));
+      const t = el("text",{x:p.X,y:p.Y+4,"text-anchor":"middle","font-size":10,fill:"#fff","font-weight":750});
+      t.textContent = ({stair:"S",elevator:"L",restroom:"W",gate:"G",anchor:"⛩"})[n.kind] || "·";
+      grp.appendChild(t);
+    } else if (n.kind === "corridor") {
+      grp.appendChild(el("circle",{cx:p.X,cy:p.Y,r:5,fill:"#FFFFFF",stroke:"#7FA9D0","stroke-width":2}));
+    } else {
+      grp.appendChild(el("circle",{cx:p.X,cy:p.Y,r:14,fill:col,opacity:.12}));
+      grp.appendChild(el("circle",{cx:p.X,cy:p.Y,r:n.kind==="road"?4:7.5,fill:col,stroke:"#fff","stroke-width":2}));
+    }
+    if (n.kind !== "road" && n.kind !== "corridor" && n.kind !== "room") {
+      const t = el("text",{x:p.X,y:p.Y+25,"text-anchor":"middle","font-size":10.5,fill:"#334B64","font-weight":650});
+      t.textContent = (n.guide ? n.guide+" " : "") + n.name.replace("（示意）","").replace("（待填）","");
+      if (t.textContent.length > 14) t.textContent = t.textContent.slice(0,13) + "…";
+      grp.appendChild(t);
+    }
+    grp.addEventListener("click", ev => { ev.stopPropagation(); onPick(n.id); });
+    ng.appendChild(grp);
+  });
+  svg.appendChild(ng);
+
+  // 起终点旗标
+  [S.from, S.to].forEach((id, i) => {
+    const n = GRAPH.nodes.get(id); if (!n) return;
+    if (!sceneNodes().includes(n)) return;
+    const c = coordOf(n), p = TX(c.x,c.y);
+    const f = el("g", {});
+    f.appendChild(el("circle",{cx:p.X,cy:p.Y,r:17,fill:"none",stroke:i===0?"#00AEEC":"#6C5CE7","stroke-width":2.5,"stroke-dasharray":"4 3"}));
+    const t = el("text",{x:p.X,y:p.Y-21,"text-anchor":"middle","font-size":11,"font-weight":800,fill:i===0?"#0089BC":"#5A45C8"});
+    t.textContent = i===0 ? "起点" : "终点"; f.appendChild(t);
+    svg.appendChild(f);
+  });
+
+  const pl = el("g", { id:"pathLayer" }); svg.appendChild(pl);
+  applyZoom();
+}
+
+/* 路径层：按当前播放步数绘制 */
+function drawPath() {
+  const layer = $("pathLayer"); if (!layer) return;
+  layer.innerHTML = "";
+  if (!S.path || S.path.length < 2) return;
+  const upto = Math.min(S.step, S.path.length - 1);
+  const glow = el("filter", { id:"glow" });
+  glow.appendChild(el("feGaussianBlur",{stdDeviation:"4",result:"b"}));
+  const mg = el("feMerge",{});
+  mg.appendChild(el("feMergeNode",{in:"b"})); mg.appendChild(el("feMergeNode",{in:"SourceGraphic"}));
+  glow.appendChild(mg); layer.appendChild(glow);
+
+  let poly = [];
+  const flush = () => {
+    if (poly.length >= 2) {
+      layer.appendChild(el("polyline",{points:poly.map(p=>p.X+","+p.Y).join(" "),fill:"none",
+        stroke:"#00D2FF","stroke-width":6.5,"stroke-linecap":"round","stroke-linejoin":"round",
+        opacity:.95,filter:"url(#glow)"}));
+    }
+    poly = [];
+  };
+  for (let i = 0; i < upto; i++) {
+    const A = GRAPH.nodes.get(S.path[i]), B = GRAPH.nodes.get(S.path[i+1]);
+    const visible = sceneNodes().includes(A) && sceneNodes().includes(B);
+    if (!visible) { flush(); continue; }
+    const ca = coordOf(A), cb = coordOf(B), p = TX(ca.x,ca.y), q = TX(cb.x,cb.y);
+    if (poly.length === 0) poly.push(p);
+    poly.push(q);
+    // 跨区域（一体化）用虚线连接两点
+    if (S.scene === "all" && (A.scene !== B.scene)) {
+      flush();
+      layer.appendChild(el("line",{x1:p.X,y1:p.Y,x2:q.X,y2:q.Y,stroke:"#6C5CE7","stroke-width":2,
+        "stroke-dasharray":"7 5",opacity:.85}));
+    }
+  }
+  flush();
+  // 当前步节点脉冲
+  if (upto > 0) {
+    const n = GRAPH.nodes.get(S.path[upto]);
+    if (n && sceneNodes().includes(n)) {
+      const c = coordOf(n), p = TX(c.x,c.y);
+      const ring = el("circle",{cx:p.X,cy:p.Y,r:12,fill:"none",stroke:"#00D2FF","stroke-width":3,opacity:.9});
+      const an = el("animate",{attributeName:"r",values:"8;20;8",dur:"1.1s",repeatCount:"indefinite"});
+      ring.appendChild(an); layer.appendChild(ring);
+    }
+  }
+}
+
+/* ------------------------- 6. 渲染：结果 / 推荐 / 胜者树 ------------------------- */
+function semantic(A, B, e) {
+  if (e && e.kind === "anchor") return "门锚点 · 室外 ↔ 室内";
+  if (e && e.kind === "stair") return "走楼梯 · 跨层";
+  if (e && e.kind === "elevator") return "乘电梯 · 跨层";
+  if (A.scene === "outdoor" && B.scene === "outdoor") return "室外道路 / 步道";
+  if (B.kind === "room") return "进入房间 / 教室";
+  if (A.kind === "room") return "离开房间 → 走廊";
+  if (B.kind === "gate") return "到达出入口";
+  if (A.kind === "gate") return "从出入口进入";
+  if (A.kind === "corridor" || B.kind === "corridor") return "楼层走廊通行";
+  if (B.kind === "stair" || B.kind === "elevator") return "前往垂直交通";
+  return "楼内通行";
+}
+function buildSegs(path, mode) {
+  const segs = [];
+  for (let i = 0; i + 1 < path.length; i++) {
+    const A = GRAPH.nodes.get(path[i]), B = GRAPH.nodes.get(path[i+1]);
+    const e = edgeBetween(path[i], path[i+1]);
+    const w = e ? weightOf(e, mode) : 0;
+    segs.push({ from:A.name, to:B.name, sem:semantic(A,B,e), w: w === null ? 0 : w,
+      floorJump: e && (e.kind === "stair" || e.kind === "elevator") ? 1 : 0 });
+  }
+  return segs;
+}
+function renderResult() {
+  if (!S.path) {
+    $("stCost").textContent = "—"; $("stTime").textContent = "—"; $("stNodes").textContent = "—";
+    $("timeline").innerHTML = '<div class="empty">请选择起终点后查询</div>';
+    $("algoBox").textContent = "等待查询…"; return;
+  }
+  $("stCost").textContent = S.cost.toFixed(1);
+  $("stTime").textContent = (S.cost * 1.35).toFixed(0);
+  $("stNodes").textContent = S.path.length;
+  let html = "";
+  S.segs.forEach((s,i) => {
+    html += `<div class="tl"><span class="no">${i+1}</span><span class="tx">${s.from} → ${s.to}<small>${s.sem}</small></span><span class="wv">${s.w.toFixed(1)}</span></div>`;
+  });
+  $("timeline").innerHTML = html;
+  const jumps = S.segs.reduce((a,s) => a + s.floorJump, 0);
+  $("algoBox").innerHTML =
+    `<div><span class="k">Dijkstra</span>：非负权静态图单源最短路，定型 <code>${S.settled}</code> 个顶点，<code>dist[t]=${S.cost.toFixed(1)}</code>。</div>` +
+    `<div><span class="k">路径还原</span>：由 <code>pre[]</code> 回溯并反转，分段累加与最短距离一致。</div>` +
+    `<div><span class="k">跨层段</span>：<code>${jumps}</code> 段（楼梯 / 电梯由图拓扑自动择优，无分支特判）。</div>` +
+    `<div><span class="k">二叉选择树</span>：8 叶胜者树排序输出推荐，冠军链见下方；切换起点沿链重赛 <code>O(log n)</code>。</div>` +
+    `<div><span class="k">耗时</span>：<code>${S.lastMs.toFixed(2)} ms</code>（本机演示测量，仅作同环境相对参考）。</div>`;
+}
+function renderRecommend() {
+  const src = S.from;
+  if (!src) return;
+  const { dist } = dijkstra(src, S.mode);
+  const recs = [];
+  for (const [id,n] of GRAPH.nodes) {
+    if (n.scene === "outdoor" && ["place","campus_gate"].includes(n.kind) && dist.get(id) < Infinity) {
+      recs.push({ id, key:dist.get(id), tie:id, label:n.name });
+    }
+  }
+  const { out, tree } = treeSort(recs);
+  S.recoTree = { tree, recs:out.slice(0,8) };
+  const top = out.slice(0,5);
+  $("reco").innerHTML = top.length ? top.map((r,i) =>
+    `<div class="item" data-id="${r.id}"><span class="rk">${i+1}</span><span class="nm">${r.label}</span><span class="vl">${r.key.toFixed(1)}</span></div>`
+  ).join("") : '<div class="empty">当前起点无可达地点</div>';
+  $("reco").querySelectorAll(".item").forEach(d =>
+    d.addEventListener("click", () => { S.to = d.dataset.id; $("toSel").value = S.to; run(); }));
+  renderTree();
+}
+function renderTree() {
+  const svg = $("tree"); svg.innerHTML = "";
+  if (!S.recoTree) return;
+  const { tree, recs } = S.recoTree;
+  const n = 8, levels = 4;
+  const pos = {};
+  for (let i = 1; i < 2*n; i++) {
+    const lv = Math.floor(Math.log2(i));
+    const idx = i - Math.pow(2, lv);
+    pos[i] = { x: 20 + (idx + 0.5) * (280 / Math.pow(2, lv)), y: 20 + lv * 46 };
+  }
+  const champ = new Set(tree.championPath());
+  // 连线
+  for (let i = 2; i < 2*n; i++) {
+    const p = Math.floor(i/2), a = pos[p], b = pos[i];
+    svg.appendChild(el("line",{x1:a.x,y1:a.y,x2:b.x,y2:b.y,
+      stroke: champ.has(i) && champ.has(p) ? "#00AEEC" : "#DCE8F3",
+      "stroke-width": champ.has(i) && champ.has(p) ? 2.6 : 1.3}));
+  }
+  // 节点
+  for (let i = 1; i < 2*n; i++) {
+    const leaf = i >= n;
+    const recIdx = tree.tree[i];
+    const rec = leaf ? tree.leaves[recIdx] : tree.leaves[tree.tree[i]];
+    const label = leaf ? (rec && !rec.inf ? rec.id.replace(/^P_|^G_/,"").slice(0,4) : "∞")
+                       : (rec && !rec.inf ? rec.id.replace(/^P_|^G_/,"").slice(0,3) : "∞");
+    const on = champ.has(i);
+    svg.appendChild(el("circle",{cx:pos[i].x,cy:pos[i].y,r:leaf?12:11,
+      fill: on ? "#0A3D91" : (leaf ? "#EAF3FF" : "#FFFFFF"),
+      stroke: on ? "#00D2FF" : "#B9D2EA", "stroke-width": on ? 2.4 : 1.4}));
+    const t = el("text",{x:pos[i].x,y:pos[i].y+3.5,"text-anchor":"middle","font-size":8.5,
+      "font-weight":750, fill: on ? "#FFFFFF" : "#334B64"});
+    t.textContent = label; svg.appendChild(t);
+  }
+  const cap = el("text",{x:160,y:171,"text-anchor":"middle","font-size":9.5,fill:"#8CA0B5"});
+  cap.textContent = "叶=地点 · 关键字=Dijkstra距离 · 蓝链=冠军路径"; svg.appendChild(cap);
+}
+
+/* ------------------------- 7. 查询与交互 ------------------------- */
+function run() {
+  S.from = $("fromSel").value; S.to = $("toSel").value;
+  if (!S.from || !S.to) return;
+  const t0 = performance.now();
+  const { dist, pre, settled } = dijkstra(S.from, S.mode);
+  S.lastMs = performance.now() - t0; S.settled = settled;
+  const p = trace(S.from, S.to, pre);
+  S.path = p; S.dist = dist;
+  if (!p) {
+    S.cost = 0; S.segs = [];
+    $("timeline").innerHTML = '<div class="empty">两点之间暂无可达路径<br>（当前模式下可能禁止了楼梯边）</div>';
+    $("stCost").textContent = "—"; $("stTime").textContent = "—"; $("stNodes").textContent = "—";
+    $("algoBox").innerHTML = `<div><span class="k">不可达</span>：Dijkstra 定型 ${settled} 个顶点后终点仍为 ∞；未输出伪路径。</div>`;
+    $("statMs").textContent = S.lastMs.toFixed(2) + " ms";
+    drawBase(); drawPath(); renderRecommend(); return;
+  }
+  S.cost = dist.get(S.to);
+  S.segs = buildSegs(p, S.mode);
+  S.step = p.length - 1; stopPlay();
+  renderResult(); renderRecommend(); drawBase(); drawPath();
+  $("statMs").textContent = S.lastMs.toFixed(2) + " ms";
+}
+function onPick(id) {
+  if (S.pick === 0) {
+    S.from = id; $("fromSel").value = id; S.pick = 1;
+    S.path = null; S.segs = []; S.step = 0; stopPlay();
+    renderResult(); renderRecommend();
+  } else { S.to = id; $("toSel").value = id; S.pick = 0; run(); }
+  drawBase(); drawPath();
+}
+function stopPlay() { if (S.timer) clearInterval(S.timer); S.timer = null; S.playing = false; $("playBtn").textContent = "▶ 播放"; $("playBtn").classList.remove("on"); }
+function play() {
+  if (!S.path || S.path.length < 2) return;
+  if (S.playing) { stopPlay(); return; }
+  if (S.step >= S.path.length - 1) S.step = 0;
+  S.playing = true; $("playBtn").textContent = "❚❚ 暂停"; $("playBtn").classList.add("on");
+  S.timer = setInterval(() => {
+    S.step++;
+    if (S.step >= S.path.length - 1) { S.step = S.path.length - 1; drawPath(); stopPlay(); return; }
+    drawPath();
+  }, 420);
+}
+function applyZoom() {
+  const w = W / S.zoom, h = H / S.zoom;
+  $("map").setAttribute("viewBox", `${S.panX} ${S.panY} ${w} ${h}`);
+}
+function setScene(sc) {
+  S.scene = sc; S.pick = 0; S.step = 0; stopPlay();
+  document.querySelectorAll(".tab").forEach(b => b.classList.toggle("on", b.dataset.scene === sc));
+  $("floorGroup").style.display = sc === "outdoor" ? "none" : "block";
+  $("viewTitle").innerHTML = sc === "outdoor" ? "室外路网视图<small>校园道路与地点 · 拓扑示意</small>"
+    : sc === "indoor" ? `${S.building} 栋 ${S.floor}F 室内楼层视图<small>走廊 / 房间 / 楼梯电梯 / 门</small>`
+    : "室内外一体化视图<small>室外路网 + 楼层平面 · 门锚点连接</small>";
+  fillSelects(); renderRecommend(); drawBase(); drawPath();
+}
+function setMode(m) {
+  S.mode = m;
+  document.querySelectorAll(".mode").forEach(b => b.classList.toggle("on", b.dataset.mode === m));
+  $("statMode").textContent = m;
+  $("modeNote").textContent = ({
+    shortest_distance:"当前：w = length_m，非负权边表上的标准 Dijkstra。",
+    shortest_time:"当前：w = time_s（含楼梯 / 电梯折算），算法主体不变。",
+    elevator_first:"当前：楼梯层间边权乘正罚系数，仍满足非负权前提。",
+    step_free:"当前：禁用楼梯边（删边，不产生负权）；无解时明确提示不可达。"
+  })[m];
+  run();
+}
+function exportJSON() {
+  const data = {
+    meta:{ status:"PLACEHOLDER", note:"演示占位数据，非真实校园数据；替换 data_template/ 下 CSV 后由 gen_map.py 注入真实数据。",
+           source:"河海大学常州新校区总平面图 + A/B/C 栋 1F-5F 拓扑图（结构依据）" },
+    query:{ scene:S.scene, mode:S.mode, building:S.building, floor:S.floor, from:S.from, to:S.to },
+    result:{ cost:S.cost, path:S.path, segments:S.segs },
+    graph:{ vertex_count:GRAPH.nodes.size, edge_count:GRAPH.edges.length }
+  };
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type:"application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = "campus_nav_result.json"; a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+/* ------------------------- 8. 绑定与初始化 ------------------------- */
+document.querySelectorAll(".tab").forEach(b => b.addEventListener("click", () => setScene(b.dataset.scene)));
+document.querySelectorAll(".mode").forEach(b => b.addEventListener("click", () => setMode(b.dataset.mode)));
+$("bldSel").addEventListener("change", e => { S.building = e.target.value; setScene(S.scene); });
+$("floorDown").addEventListener("click", () => { if (S.floor > 1) { S.floor--; $("floorBox").textContent = S.floor+"F"; setScene(S.scene); } });
+$("floorUp").addEventListener("click", () => { if (S.floor < 5) { S.floor++; $("floorBox").textContent = S.floor+"F"; setScene(S.scene); } });
+$("fromSel").addEventListener("change", e => { S.from = e.target.value; renderRecommend(); });
+$("toSel").addEventListener("change", e => { S.to = e.target.value; });
+$("goBtn").addEventListener("click", run);
+$("swapBtn").addEventListener("click", () => { const a = S.from; S.from = S.to; S.to = a;
+  $("fromSel").value = S.from; $("toSel").value = S.to; run(); });
+$("resetBtn").addEventListener("click", () => { S.step = 0; stopPlay(); setScene(S.scene); });
+$("exportBtn").addEventListener("click", exportJSON);
+$("playBtn").addEventListener("click", play);
+$("stepBtn").addEventListener("click", () => { stopPlay(); if (S.path) { S.step = Math.min(S.step+1, S.path.length-1); drawPath(); } });
+$("replayBtn").addEventListener("click", () => { stopPlay(); S.step = 0; play(); });
+$("zoomIn").addEventListener("click", () => { S.zoom = Math.min(S.zoom*1.2, 3); applyZoom(); });
+$("zoomOut").addEventListener("click", () => { S.zoom = Math.max(S.zoom/1.2, .6); applyZoom(); });
+$("zoomReset").addEventListener("click", () => { S.zoom = 1; S.panX = 0; S.panY = 0; applyZoom(); });
+$("map").addEventListener("wheel", ev => { ev.preventDefault(); S.zoom = Math.max(.6, Math.min(3, S.zoom * (ev.deltaY < 0 ? 1.1 : .9))); applyZoom(); }, { passive:false });
+let drag = null;
+$("map").addEventListener("mousedown", ev => { drag = { x:ev.clientX, y:ev.clientY, px:S.panX, py:S.panY }; });
+window.addEventListener("mousemove", ev => {
+  if (!drag) return;
+  const r = $("map").getBoundingClientRect();
+  S.panX = drag.px - (ev.clientX - drag.x) * (W / S.zoom) / r.width;
+  S.panY = drag.py - (ev.clientY - drag.y) * (H / S.zoom) / r.height;
+  applyZoom();
+});
+window.addEventListener("mouseup", () => { drag = null; });
+
+/* 单一数据源入口：gen_map.py 从 map_export.* 生成 window.CAMPUS_DATA 后注入，
+   字段与 data_template/ 下 CSV 一致（id/name/kind/scene/building/floor/x/y/guide + edges）。
+   未注入时使用本文件的拓扑示意占位数据，并在界面上显著标注。 */
+function installData(data) {
+  GRAPH.nodes.clear(); GRAPH.adj.clear(); GRAPH.edges.length = 0;
+  data.graph.nodes.forEach(n => addNode(n));
+  data.graph.edges.forEach(e => addEdge(e.a, e.b, e.w, e.t == null ? e.w : e.t, e.kind, e.scene));
+}
+if (window.CAMPUS_DATA && window.CAMPUS_DATA.graph && Array.isArray(window.CAMPUS_DATA.graph.nodes)) {
+  installData(window.CAMPUS_DATA);
+  $("statusBadge").textContent = "DATA: REAL · 已注入真实数据";
+  $("statusBadge").style.background = "#E3F7EC"; $("statusBadge").style.color = "#1B7A4B";
+  $("phChip").textContent = "REAL DATA";
+  $("phChip").style.background = "rgba(120,230,170,.25)"; $("phChip").style.color = "#CFFFE6";
+  document.querySelector(".ph-badge").textContent = "真实数据 · 由 gen_map.py 注入";
+}
+
+$("statV").textContent = GRAPH.nodes.size;
+$("statE").textContent = GRAPH.edges.length;
+fillSelects();
+setScene("outdoor");
+run();
+</script>
+</body>
+</html>

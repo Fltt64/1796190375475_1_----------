@@ -1,0 +1,4 @@
+﻿room_id,corridor_node_id,building,floor,facility_type,note
+# A305,<走廊节点ID>,A,3,room,<按平面图逐条核对挂接>
+# W1,<走廊节点ID>,A,3,restroom,<卫生间挂接>
+# facility_type: room | restroom | stair | elevator ; 每个房间/设施唯一挂接一个走廊节点

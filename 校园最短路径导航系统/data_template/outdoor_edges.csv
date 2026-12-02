@@ -1,0 +1,4 @@
+﻿edge_id,from_id,to_id,length_m,time_s,oneway,accessible,mode,note
+# OE-001,<from>,<to>,<长度m>,<时间s>,0,1,walk,<备注>
+# OE-002,<from>,<to>,<长度m>,<时间s>,1,1,walk,<单向通道，须按有向边插入>
+# length_m/time_s >= 0 ; oneway: 0双向 1单向 ; mode: walk | step_free | bike_allowed

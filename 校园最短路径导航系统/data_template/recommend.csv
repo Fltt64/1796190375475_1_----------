@@ -1,0 +1,4 @@
+﻿place_id,category,base_score,open_time,note
+# <地点ID>,<类别>,<基础分>,<开放时段>,<备注>
+# 主推荐关键字 = (Dijkstra 距离, tie-break = node_id 字典序)，由二叉选择树排序输出 Top-K
+# base_score 仅用于可选的「热度」扩展模式；未补充时可整表留空
